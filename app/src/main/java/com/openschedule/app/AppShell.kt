@@ -35,9 +35,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -45,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -68,15 +71,26 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import android.widget.Toast
+import com.openschedule.app.widget.WidgetUpdater
 import com.openschedule.core.data.Announcement
+import com.openschedule.core.data.CampusAccountStore
 import com.openschedule.core.data.InstalledModule
 import com.openschedule.core.data.PluginModuleStore
 import com.openschedule.core.data.NativePluginRuntime
 import com.openschedule.core.data.PluginRuntime
 import com.openschedule.core.data.SettingsStore
+import com.openschedule.core.model.Course
 import com.openschedule.core.model.MAX_NAV_SLOTS
 import com.openschedule.core.model.NavSlot
+import com.openschedule.core.model.Period
+import com.openschedule.core.model.Timetable
 import com.openschedule.core.plugin.PluginDestination
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import com.openschedule.core.ui.LiquidGlassSurface
+import com.openschedule.core.ui.LiquidGlassTabBar
 import com.openschedule.core.ui.LocalFloatingNavSpace
 import com.openschedule.core.ui.LocalIsDarkTheme
 import com.openschedule.core.ui.LocalWallpaperActive
@@ -85,6 +99,7 @@ import com.openschedule.core.ui.NativePluginWidgetView
 import com.openschedule.core.ui.NavIcons
 import com.openschedule.core.ui.PluginViewContent
 import com.openschedule.core.ui.ScreenHeader
+import com.openschedule.feature.home.HomeAppEntry
 import com.openschedule.feature.home.HomeScreen
 import com.openschedule.feature.home.HomeShortcut
 import com.openschedule.feature.home.HomeViewModel
@@ -108,6 +123,7 @@ import com.openschedule.plugin.scores.ScoresHomeWidget
 import com.openschedule.plugin.scores.ScoresScreen
 import com.openschedule.plugin.scores.ScoresSettingsScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -130,17 +146,87 @@ fun AppShell(graph: AppGraph) {
     val showUpdateDot = availableUpdate != null &&
         (availableUpdate.version != ignoredVersion ||
             System.currentTimeMillis() >= ignoredUntil)
+    var updateDialogDismissed by rememberSaveable(availableUpdate?.version) { mutableStateOf(false) }
+    var autoUpdateDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var autoAnnouncementChecked by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         graph.announcementStore.refresh()
         updateViewModel.autoCheck()
     }
 
-    // Host event bridge: plugins can subscribe to timetable changes.
+    LaunchedEffect(showUpdateDot, updateDialogDismissed) {
+        if (showUpdateDot && !updateDialogDismissed) {
+            autoUpdateDialogOpen = true
+        }
+    }
+
+    LaunchedEffect(announcements, announcementReadIds, autoUpdateDialogOpen) {
+        if (!autoAnnouncementChecked && !autoUpdateDialogOpen && announcementToShow == null) {
+            val unreadPinned = announcements.firstOrNull { it.pinned && it.id !in announcementReadIds }
+            if (unreadPinned != null) {
+                announcementToShow = unreadPinned
+            }
+            if (announcements.isNotEmpty()) {
+                autoAnnouncementChecked = true
+            }
+        }
+    }
+
+    var selectedId by rememberSaveable { mutableStateOf("home") }
+    var pluginSettingsId by rememberSaveable { mutableStateOf<String?>(null) }
+    var wallpaperOpen by rememberSaveable { mutableStateOf(false) }
+    var openModuleId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openNativeId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Host event bridge: plugins can subscribe to timetable changes and push events to host.
     LaunchedEffect(Unit) {
+        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_ADD_COURSE) { payloadJson ->
+            val result = addCourseFromPlugin(payloadJson, graph.timetableStore)
+            Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
+            WidgetUpdater.refreshAll(context)
+        }
+        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_MERGE_CALENDAR) { payloadJson ->
+            val result = mergeCalendarIntoTimetable(payloadJson, graph.timetableStore)
+            Toast.makeText(context, result, Toast.LENGTH_LONG).show()
+            WidgetUpdater.refreshAll(context)
+        }
+        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_OPEN_SETTINGS) {
+            openNativeId = null
+            openModuleId = null
+            pluginSettingsId = null
+            wallpaperOpen = false
+            selectedId = "settings"
+        }
+        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_SYNC_EXAMS) {
+            kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
+                val res = graph.campusAccountStore.fetchExamsFromLion()
+                res.fold(
+                    onSuccess = { arrJson ->
+                        val count = runCatching { org.json.JSONArray(arrJson).length() }.getOrDefault(0)
+                        graph.nativePlugins.emitHostEvent(CampusAccountStore.EVENT_EXAMS_UPDATED)
+                        WidgetUpdater.refreshAll(context)
+                        Toast.makeText(
+                            context,
+                            if (count > 0) "已同步 $count 门个人考试到校历" else "暂无待考科目，已同步个人考试数据",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    onFailure = { err ->
+                        Toast.makeText(context, err.message ?: "同步个人考试失败", Toast.LENGTH_LONG).show()
+                    },
+                )
+            }
+        }
+        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_REMOVE_CALENDAR) { payloadJson ->
+            val result = removeCalendarFromTimetable(payloadJson, graph.timetableStore)
+            Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
+            WidgetUpdater.refreshAll(context)
+        }
         graph.timetableStore.timetable.collect {
             graph.pluginRuntime.emitHostEvent("timetable.updated")
             graph.nativePlugins.emitHostEvent("timetable.updated")
+            WidgetUpdater.refreshAll(context)
         }
     }
 
@@ -151,11 +237,6 @@ fun AppShell(graph: AppGraph) {
     val homeViewModel = rememberedViewModel(HomeViewModel::class.java, "home") {
         HomeViewModel(graph.timetableStore, graph.weatherStore)
     }
-    var selectedId by rememberSaveable { mutableStateOf("home") }
-    var pluginSettingsId by rememberSaveable { mutableStateOf<String?>(null) }
-    var wallpaperOpen by rememberSaveable { mutableStateOf(false) }
-    var openModuleId by rememberSaveable { mutableStateOf<String?>(null) }
-    var openNativeId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val moduleScreens by graph.pluginRuntime.screens.collectAsStateWithLifecycle()
     val openModuleScreen = openModuleId?.let { moduleScreens[it] }
@@ -249,12 +330,63 @@ fun AppShell(graph: AppGraph) {
                                     context,
                                 )
                             },
-                            modifier = modifier,
+                            modifier = modifier.clickable { openNativeId = plugin.id },
                         )
                     },
                 )
             }
         }
+
+    val homeApps = buildList {
+        if ("timetable" !in settings.disabledPlugins) {
+            add(HomeAppEntry("timetable", "课程表", "周课表与导入", "calendar", 0xFF1F5EFF))
+        }
+        if ("hotwater" !in settings.disabledPlugins) {
+            add(HomeAppEntry("hotwater", "热水", "宿舍热水控制", "water", 0xFF0284C7))
+        }
+        if ("scores" !in settings.disabledPlugins) {
+            add(HomeAppEntry("scores", "成绩", "GPA 与体测", "school", 0xFF7C3AED))
+        }
+        nativePlugins.filter { it.status == NativePluginRuntime.Status.Active }.forEach { plugin ->
+            val accent = when {
+                plugin.id.contains("mobility") -> 0xFF0D9488
+                plugin.id.contains("utilities") -> 0xFFEA580C
+                plugin.id.contains("health") -> 0xFF16A34A
+                plugin.id.contains("calendar") -> 0xFF1F5EFF
+                plugin.id.contains("exams") -> 0xFFDC2626
+                plugin.id.contains("venues") -> 0xFF0284C7
+                plugin.id.contains("library") -> 0xFF7C3AED
+                plugin.id.contains("freeroom") -> 0xFF0E7C66
+                plugin.id.contains("affairs") -> 0xFFD97706
+                else -> 0xFF1F5EFF
+            }
+            add(
+                HomeAppEntry(
+                    id = "native:${plugin.id}",
+                    title = plugin.label,
+                    subtitle = plugin.screens.firstOrNull()?.title ?: "校园插件",
+                    iconKey = plugin.iconKey,
+                    accentHex = accent,
+                    isPlugin = true,
+                ),
+            )
+        }
+        moduleScreens.keys.forEach { modId ->
+            val spec = moduleScreens[modId]
+            add(
+                HomeAppEntry(
+                    id = "mod:$modId",
+                    title = spec?.screen?.title?.ifBlank { modId } ?: modId,
+                    subtitle = "扩展模块",
+                    iconKey = "extension",
+                    accentHex = 0xFF4F46E5,
+                    isPlugin = true,
+                ),
+            )
+        }
+        add(HomeAppEntry("plugins", "插件", "市场与管理", "extension", 0xFF0F766E))
+        add(HomeAppEntry("settings", "设置", "账号与外观", "settings", 0xFF475569))
+    }
 
     val destinations = listOf(
         PluginDestination(
@@ -277,6 +409,28 @@ fun AppShell(graph: AppGraph) {
                     onOpenAnnouncements = {
                         announcementToShow = announcements.firstOrNull {
                             it.id !in announcementReadIds
+                        }
+                    },
+                    homeStyle = settings.homeStyle,
+                    onHomeStyleChange = { style ->
+                        graph.settingsStore.update { it.copy(homeStyle = style) }
+                    },
+                    allApps = homeApps,
+                    onOpenApp = { key ->
+                        when {
+                            key.startsWith("native:") -> {
+                                openModuleId = null
+                                pluginSettingsId = null
+                                wallpaperOpen = false
+                                openNativeId = key.removePrefix("native:")
+                            }
+                            key.startsWith("mod:") -> {
+                                openNativeId = null
+                                pluginSettingsId = null
+                                wallpaperOpen = false
+                                openModuleId = key.removePrefix("mod:")
+                            }
+                            else -> openDestination(key)
                         }
                     },
                 )
@@ -319,7 +473,12 @@ fun AppShell(graph: AppGraph) {
             defaultOrder = 5,
             visibleByDefault = false,
             pluginId = "scores",
-            content = { ScoresScreen() },
+            content = {
+                ScoresScreen(
+                    campusAccountStore = graph.campusAccountStore,
+                    onOpenSettings = { selectedId = "settings" },
+                )
+            },
         ),
         PluginDestination(
             id = "plugins",
@@ -371,6 +530,10 @@ fun AppShell(graph: AppGraph) {
                     hiddenPluginIds = settings.disabledPlugins,
                     announcementStore = graph.announcementStore,
                     updateViewModel = updateViewModel,
+                    campusAccountStore = graph.campusAccountStore,
+                    onCampusAccountChanged = {
+                        graph.nativePlugins.emitHostEvent(CampusAccountStore.EVENT_ACCOUNT_UPDATED)
+                    },
                 )
             },
         ),
@@ -491,7 +654,10 @@ fun AppShell(graph: AppGraph) {
                                     )
                                 },
                                 onRetry = { graph.nativePlugins.refresh() },
-                                onBack = { openNativeId = null },
+                                onBack = {
+                                    openNativeId = null
+                                    WidgetUpdater.refreshAll(context)
+                                },
                             )
                         }
 
@@ -555,9 +721,8 @@ fun AppShell(graph: AppGraph) {
                 opacity = settings.navOpacity,
                 badgedIds = if (showUpdateDot) setOf("settings") else emptySet(),
                 onSelect = { id ->
-                    selectedId = id
-                    pluginSettingsId = null
-                    wallpaperOpen = false
+                    if (openNativeId != null) WidgetUpdater.refreshAll(context)
+                    openDestination(id)
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -568,6 +733,28 @@ fun AppShell(graph: AppGraph) {
         }
     }
 
+    if (autoUpdateDialogOpen) {
+        AutoUpdatePromptDialog(
+            state = updateState,
+            currentVersion = updateViewModel.currentVersion,
+            onDownload = updateViewModel::download,
+            onInstall = {
+                if (!updateViewModel.install()) {
+                    Toast.makeText(context, "无法启动安装器，请允许安装未知应用", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onIgnore = {
+                updateViewModel.ignoreCurrentUpdate()
+                autoUpdateDialogOpen = false
+                updateDialogDismissed = true
+            },
+            onDismiss = {
+                autoUpdateDialogOpen = false
+                updateDialogDismissed = true
+            },
+        )
+    }
+
     announcementToShow?.let { announcement ->
         AnnouncementDialog(
             announcement = announcement,
@@ -576,6 +763,102 @@ fun AppShell(graph: AppGraph) {
                 announcementToShow = null
             },
         )
+    }
+}
+
+@Composable
+private fun AutoUpdatePromptDialog(
+    state: UpdateState,
+    currentVersion: String,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit,
+    onIgnore: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    when (state) {
+        is UpdateState.Available -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("发现新版本 ${state.info.version}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "当前版本 v$currentVersion",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.info.notes.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = state.info.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = onDownload) { Text("立即下载") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onIgnore) { Text("48h 忽略") }
+                    TextButton(onClick = onDismiss) { Text("稍后") }
+                }
+            },
+        )
+
+        is UpdateState.Downloading -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text("正在下载更新") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LinearProgressIndicator(
+                        progress = { state.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "已完成 ${(state.progress * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("后台下载") }
+            },
+        )
+
+        is UpdateState.Ready -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("更新包已就绪") },
+            text = {
+                Text(
+                    if (state.verified) "已完成 SHA-256 校验，可立即安装 ${state.info.version}。" else "已下载 ${state.info.version}。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = onInstall) { Text("立即安装") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("稍后") }
+            },
+        )
+
+        is UpdateState.Failed -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("下载失败") },
+            text = { Text(state.message) },
+            confirmButton = {
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            },
+        )
+
+        else -> Unit
     }
 }
 
@@ -600,15 +883,14 @@ private fun NativePluginScreen(
             },
         )
         if (screens.size > 1) {
-            TabRow(selectedTabIndex = index) {
-                screens.forEachIndexed { i, screen ->
-                    Tab(
-                        selected = i == index,
-                        onClick = { selected = i },
-                        text = { Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
+            LiquidGlassTabBar(
+                titles = screens.map { it.title },
+                selectedIndex = index,
+                onSelect = { selected = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            )
         }
         Column(
             modifier = Modifier
@@ -905,16 +1187,10 @@ private fun FloatingNav(
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = RoundedCornerShape(30.dp),
-            color = MaterialTheme.colorScheme.surface.copy(
-                alpha = opacity.coerceIn(0.55f, 1f),
-            ),
-            shadowElevation = 10.dp,
-            border = BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-            ),
+        LiquidGlassSurface(
+            cornerRadius = 30.dp,
+            alpha = opacity.coerceIn(0.58f, 0.94f),
+            shadowElevation = 12.dp,
         ) {
             Box(modifier = Modifier.padding(6.dp)) {
                 if (selectedIndex >= 0) {
@@ -1016,4 +1292,283 @@ private fun <T : ViewModel> rememberedViewModel(modelClass: Class<T>, key: Strin
         }
     }
     return viewModel(modelClass = modelClass, key = key, factory = factory)
+}
+
+private fun addCourseFromPlugin(
+    payloadJson: String,
+    store: com.openschedule.core.data.TimetableStore,
+): String {
+    val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return "无效的日程数据"
+    val rawName = obj.optString("name").trim()
+    if (rawName.isBlank()) return "缺少日程名称"
+    val dateStr = obj.optString("date").trim()
+    val startStr = obj.optString("startTime").trim()
+    val endStr = obj.optString("endTime").trim()
+    val location = obj.optString("location").trim()
+    val teacher = obj.optString("teacher").trim()
+    val note = obj.optString("note").trim()
+
+    val timetable = store.active
+    val examDate = runCatching { LocalDate.parse(dateStr) }.getOrNull()
+    val day = examDate?.dayOfWeek?.value ?: 1
+    val weeks = if (examDate != null && timetable.semesterStart.isNotBlank()) {
+        val semStart = runCatching { LocalDate.parse(timetable.semesterStart) }.getOrNull()
+        if (semStart != null && !examDate.isBefore(semStart)) {
+            val w = (ChronoUnit.DAYS.between(semStart, examDate) / 7).toInt() + 1
+            if (w in 1..timetable.totalWeeks) setOf(w) else emptySet()
+        } else {
+            emptySet()
+        }
+    } else {
+        emptySet()
+    }
+
+    val (startPeriod, endPeriod) = matchPeriods(timetable, startStr, endStr)
+    val already = timetable.courses.any { c ->
+        c.name == rawName &&
+            c.day == day &&
+            c.startPeriod == startPeriod &&
+            (weeks.isEmpty() || c.weeks == weeks)
+    }
+    if (already) return "「$rawName」已在课表中"
+
+    val course = Course(
+        id = "exam_${java.util.UUID.randomUUID().toString().take(8)}",
+        name = rawName,
+        teacher = teacher,
+        location = location,
+        day = day,
+        startPeriod = startPeriod,
+        endPeriod = endPeriod,
+        weeks = weeks,
+        color = 14,
+        note = note,
+    )
+    store.update { it.copy(courses = it.courses + course) }
+    val weekHint = if (weeks.isNotEmpty()) "第${weeks.first()}周 " else ""
+    return "已加入课表：$rawName（${weekHint}第$startPeriod-${endPeriod}节）"
+}
+
+private fun matchPeriods(
+    timetable: Timetable,
+    startTime: String,
+    endTime: String,
+): Pair<Int, Int> {
+    val periods = timetable.periods.ifEmpty { Timetable.defaultPeriods() }
+    val startMin = parseHmMinutes(startTime) ?: return 1 to 2.coerceAtMost(periods.size)
+    val endMin = parseHmMinutes(endTime) ?: (startMin + 90)
+    val overlapped = periods.filter { p ->
+        val ps = parseHmMinutes(p.start) ?: return@filter false
+        val pe = parseHmMinutes(p.end) ?: return@filter false
+        pe > startMin && ps < endMin
+    }
+    if (overlapped.isNotEmpty()) {
+        return overlapped.first().index to overlapped.last().index
+    }
+    val nearestStart = periods.minByOrNull { p ->
+        kotlin.math.abs((parseHmMinutes(p.start) ?: 0) - startMin)
+    }?.index ?: 1
+    val endIdx = (nearestStart + 1).coerceAtMost(periods.last().index)
+    return nearestStart to endIdx
+}
+
+private fun mergeCalendarIntoTimetable(
+    payloadJson: String,
+    store: com.openschedule.core.data.TimetableStore,
+): String {
+    val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return "无效的校历数据"
+    val mode = obj.optString("mode", "new_table")
+    val requestedTableName = obj.optString("tableName", "").trim()
+    val payloadSemStart = obj.optString("semesterStart", "2026-08-31").trim()
+    val payloadWeeks = obj.optInt("totalWeeks", 20).coerceIn(1, 30)
+    val eventsArr = obj.optJSONArray("events") ?: return "缺少校历事件"
+
+    val active = store.active
+    val effectiveSemStartStr = active.semesterStart.ifBlank { payloadSemStart }
+    val semStart = runCatching { LocalDate.parse(effectiveSemStartStr) }.getOrNull()
+        ?: LocalDate.of(2026, 8, 31)
+    val effectiveTotalWeeks = maxOf(active.totalWeeks, payloadWeeks)
+
+    data class GroupKey(
+        val name: String,
+        val day: Int,
+        val startPeriod: Int,
+        val endPeriod: Int,
+        val color: Int,
+        val note: String,
+        val location: String,
+    )
+    val groupedWeeks = linkedMapOf<GroupKey, MutableSet<Int>>()
+
+    for (i in 0 until eventsArr.length()) {
+        val ev = eventsArr.optJSONObject(i) ?: continue
+        val startDate = runCatching { LocalDate.parse(ev.optString("startDate")) }.getOrNull() ?: continue
+        val endDate = runCatching { LocalDate.parse(ev.optString("endDate")) }.getOrNull() ?: startDate
+        val title = ev.optString("title").trim()
+        if (title.isBlank()) continue
+        val detail = ev.optString("detail").trim()
+        val category = ev.optString("category", "TEACHING")
+        val startTime = ev.optString("startTime").trim()
+        val endTime = ev.optString("endTime").trim()
+
+        val (prefix, colorIdx, noteTag) = when (category) {
+            "HOLIDAY" -> Triple("[放假] ", 13, "校历同步·放假")
+            "EXAM" -> Triple("[考试] ", 2, "校历同步·考试")
+            "TEACHING" -> Triple("[校历] ", 5, "校历同步")
+            else -> Triple("[校历] ", 0, "校历同步")
+        }
+        val keyBase = if (title.startsWith("[")) title else "$prefix$title"
+        val loc = detail.ifBlank { "校历安排" }
+        val (pStart, pEnd) = if (startTime.isNotBlank()) {
+            matchPeriods(active, startTime, endTime)
+        } else {
+            val maxP = if (category == "EXAM") 2.coerceAtMost(active.periods.size.coerceAtLeast(1)) else 1
+            1 to maxP
+        }
+
+        var cur = startDate
+        while (!cur.isAfter(endDate)) {
+            if (!cur.isBefore(semStart)) {
+                val week = (ChronoUnit.DAYS.between(semStart, cur) / 7).toInt() + 1
+                if (week in 1..effectiveTotalWeeks) {
+                    val key = GroupKey(
+                        name = keyBase,
+                        day = cur.dayOfWeek.value,
+                        startPeriod = pStart,
+                        endPeriod = pEnd,
+                        color = colorIdx,
+                        note = noteTag,
+                        location = loc,
+                    )
+                    groupedWeeks.getOrPut(key) { linkedSetOf() }.add(week)
+                }
+            }
+            cur = cur.plusDays(1)
+        }
+    }
+
+    val existingSignatures = active.courses.mapTo(mutableSetOf()) { c ->
+        "${c.name}|${c.day}|${c.startPeriod}|${c.weeks.sorted().joinToString(",")}"
+    }
+
+    val generated = groupedWeeks.mapNotNull { (key, weeks) ->
+        val sig = "${key.name}|${key.day}|${key.startPeriod}|${weeks.sorted().joinToString(",")}"
+        if (sig in existingSignatures) {
+            null
+        } else {
+            Course(
+                id = "cal_${java.util.UUID.randomUUID().toString().take(8)}",
+                name = key.name,
+                teacher = "华农校历",
+                location = key.location,
+                day = key.day,
+                startPeriod = key.startPeriod,
+                endPeriod = key.endPeriod,
+                weeks = weeks.toSet(),
+                color = key.color,
+                note = key.note,
+            )
+        }
+    }
+
+    return if (mode == "new_table") {
+        val mergedTimetable = active.copy(
+            semesterStart = effectiveSemStartStr,
+            totalWeeks = effectiveTotalWeeks,
+            courses = active.courses + generated,
+        )
+        val created = store.add(
+            name = requestedTableName.ifBlank { "${active.name}·含校历" },
+            timetable = mergedTimetable,
+        )
+        "已生成并切换至新日程表「${created.name}」（含 ${generated.size} 项校历安排）"
+    } else {
+        if (generated.isEmpty()) {
+            "当前课表已包含全部所选校历安排"
+        } else {
+            store.update {
+                it.copy(
+                    semesterStart = it.semesterStart.ifBlank { effectiveSemStartStr },
+                    totalWeeks = maxOf(it.totalWeeks, effectiveTotalWeeks),
+                    courses = it.courses + generated,
+                )
+            }
+            "已向当前课表追加 ${generated.size} 项校历安排"
+        }
+    }
+}
+
+private fun removeCalendarFromTimetable(
+    payloadJson: String,
+    store: com.openschedule.core.data.TimetableStore,
+): String {
+    val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: JSONObject()
+    val scope = obj.optString("scope", "all")
+    val deleteTable = obj.optBoolean("deleteTable", false)
+    val active = store.active
+
+    fun isCalendarCourse(c: Course): Boolean =
+        c.id.startsWith("cal_") || c.note.startsWith("校历")
+
+    if (scope == "all") {
+        if (deleteTable && active.name.contains("校历") && store.collection.value.items.size > 1) {
+            val tableName = active.name
+            if (store.delete(active.id)) {
+                return "已删除含校历课表「$tableName」并切回原课表"
+            }
+        }
+        val removedCount = active.courses.count { isCalendarCourse(it) }
+        if (removedCount == 0) {
+            return "当前课表中没有已同步的校历日程"
+        }
+        store.update { it.copy(courses = it.courses.filterNot(::isCalendarCourse)) }
+        return "已从当前课表移除 $removedCount 项校历日程"
+    }
+
+    val dateStr = obj.optString("date").trim()
+    val targetTitle = obj.optString("title").trim()
+    val targetDate = runCatching { LocalDate.parse(dateStr) }.getOrNull()
+    val targetWeek = if (targetDate != null && active.semesterStart.isNotBlank()) {
+        val semStart = runCatching { LocalDate.parse(active.semesterStart) }.getOrNull()
+        if (semStart != null && !targetDate.isBefore(semStart)) {
+            ((ChronoUnit.DAYS.between(semStart, targetDate) / 7).toInt() + 1).takeIf { it in 1..active.totalWeeks }
+        } else {
+            null
+        }
+    } else {
+        null
+    }
+    val targetDay = targetDate?.dayOfWeek?.value
+
+    var removed = 0
+    val nextCourses = active.courses.mapNotNull { c ->
+        val matchesItem = if (targetTitle.isNotBlank()) {
+            (isCalendarCourse(c) || c.id.startsWith("exam_")) &&
+                (c.name == targetTitle || c.name.endsWith(targetTitle))
+        } else {
+            isCalendarCourse(c)
+        }
+        if (!matchesItem) return@mapNotNull c
+        if (targetDay != null && c.day != targetDay) return@mapNotNull c
+        if (targetWeek != null && c.weeks.isNotEmpty() && targetWeek !in c.weeks) return@mapNotNull c
+
+        if (targetWeek != null && c.weeks.size > 1 && targetWeek in c.weeks) {
+            removed++
+            c.copy(weeks = c.weeks - targetWeek)
+        } else {
+            removed++
+            null
+        }
+    }
+    if (removed == 0) return "当前日期暂无已同步到课表的校历/考试项"
+    store.update { it.copy(courses = nextCourses) }
+    return "已从当前课表移除 $removed 项日程"
+}
+
+private fun parseHmMinutes(hm: String): Int? {
+    val parts = hm.split(":")
+    if (parts.size != 2) return null
+    val h = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    return h * 60 + m
 }

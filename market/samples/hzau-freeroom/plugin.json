@@ -1,0 +1,12 @@
+{
+  "id": "hzau.freeroom",
+  "name": "空教室与自习导航",
+  "description": "免登录查询华农一教至四教各楼层 5 大节次实时空教室状态矩阵，支持今明后日切换与节次过滤。",
+  "version": "2.1.0",
+  "apiVersion": 2,
+  "type": "native",
+  "entry": "classes.dex",
+  "entryClass": "com.openschedule.plugin.hzau.freeroom.FreeRoomPlugin",
+  "iconKey": "grid",
+  "author": "OpeningSchool"
+}

@@ -1,4 +1,4 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+﻿import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 /**
  * 校历插件（原生 dex 模块）。
@@ -18,8 +18,8 @@ android {
         applicationId = "com.openschedule.plugin.hzau.calendar"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.3.0"
     }
 
     buildTypes {

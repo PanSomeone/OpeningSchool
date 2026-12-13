@@ -38,6 +38,7 @@ data class MarketPlugin(
     val category: String = "工具",
     val version: String = "",
     val url: String = "",
+    val fallbackUrl: String = "",
     val sha256: String = "",
     val sizeBytes: Long = 0,
     val packageName: String = "",
@@ -80,6 +81,9 @@ class PluginMarketViewModel(
     private val _installed = MutableStateFlow<Set<String>>(emptySet())
     val installed: StateFlow<Set<String>> = _installed.asStateFlow()
 
+    private val _installedVersions = MutableStateFlow<Map<String, String>>(emptyMap())
+    val installedVersions: StateFlow<Map<String, String>> = _installedVersions.asStateFlow()
+
     private val _downloads = MutableStateFlow<Map<String, MarketDownload>>(emptyMap())
     val downloads: StateFlow<Map<String, MarketDownload>> = _downloads.asStateFlow()
 
@@ -107,8 +111,12 @@ class PluginMarketViewModel(
     }
 
     fun refreshInstalled() {
-        val installed = moduleStore.modules.value
-            .mapTo(mutableSetOf()) { it.manifest.id }
+        val versions = mutableMapOf<String, String>()
+        val installed = mutableSetOf<String>()
+        moduleStore.modules.value.forEach { mod ->
+            installed += mod.manifest.id
+            versions[mod.manifest.id] = mod.manifest.version
+        }
         _plugins.value.mapNotNullTo(installed) { plugin ->
             if (plugin.packageName.isBlank()) {
                 null
@@ -121,6 +129,32 @@ class PluginMarketViewModel(
             }
         }
         _installed.value = installed
+        _installedVersions.value = versions
+    }
+
+    fun hasUpdate(plugin: MarketPlugin): Boolean {
+        val current = _installedVersions.value[plugin.id] ?: return false
+        return compareSemver(plugin.version, current) > 0
+    }
+
+    fun importLocalModule(file: File, onDone: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                moduleStore.install(file, "")
+            }
+            file.delete()
+            result.fold(
+                onSuccess = { mod ->
+                    refreshInstalled()
+                    _downloads.update { current -> current - mod.manifest.id }
+                    AppLog.i("Market", "本地导入模块 ${mod.manifest.id} v${mod.manifest.version}")
+                    onDone(Result.success("${mod.manifest.name} (v${mod.manifest.version})"))
+                },
+                onFailure = { err ->
+                    onDone(Result.failure(err))
+                },
+            )
+        }
     }
 
     fun installModule(plugin: MarketPlugin, file: File) {
@@ -156,7 +190,9 @@ class PluginMarketViewModel(
             .distinct()
             .mapNotNull { id -> _plugins.value.firstOrNull { it.id == id } }
             .filter { plugin ->
-                when (_downloads.value[plugin.id]) {
+                val updatable = hasUpdate(plugin)
+                val notYetInstalled = plugin.id !in _installed.value
+                (notYetInstalled || updatable) && when (_downloads.value[plugin.id]) {
                     is MarketDownload.Ready,
                     is MarketDownload.Downloading,
                     is MarketDownload.Queued,
@@ -180,23 +216,67 @@ class PluginMarketViewModel(
     }
 
     private fun loadCatalog(): MarketCatalog? {
+        val bundled = runCatching {
+            val raw = context.assets.open(ASSET_CATALOG).bufferedReader().use { it.readText() }
+            json.decodeFromString<MarketCatalog>(raw).withoutDemos()
+        }.getOrNull()
+
         val remote = REMOTE_CATALOGS.firstNotNullOfOrNull { url ->
             runCatching { fetchCatalog(url) }
                 .getOrNull()
+                ?.withoutDemos()
                 ?.takeIf { it.plugins.isNotEmpty() }
         }
         if (remote != null && remote.plugins.isNotEmpty()) {
             prefs.edit().putString(KEY_CACHE, json.encodeToString(remote)).apply()
-            return remote
+            return mergeCatalogs(primary = remote, fallback = bundled)
         }
         val cached = prefs.getString(KEY_CACHE, null)?.let { raw ->
-            runCatching { json.decodeFromString<MarketCatalog>(raw) }.getOrNull()
+            runCatching { json.decodeFromString<MarketCatalog>(raw).withoutDemos() }.getOrNull()
         }
-        if (cached != null && cached.plugins.isNotEmpty()) return cached
-        return runCatching {
-            val raw = context.assets.open(ASSET_CATALOG).bufferedReader().use { it.readText() }
-            json.decodeFromString<MarketCatalog>(raw)
-        }.getOrNull()
+        if (cached != null && cached.plugins.isNotEmpty()) {
+            return mergeCatalogs(primary = cached, fallback = bundled)
+        }
+        return bundled
+    }
+
+    private fun MarketCatalog.withoutDemos(): MarketCatalog =
+        copy(plugins = plugins.filterNot { it.id.startsWith("demo.") })
+
+    private fun mergeCatalogs(primary: MarketCatalog, fallback: MarketCatalog?): MarketCatalog {
+        val cleanPrimary = primary.withoutDemos()
+        val cleanFallback = fallback?.withoutDemos()
+        if (cleanFallback == null || cleanFallback.plugins.isEmpty()) return cleanPrimary
+        val mergedById = linkedMapOf<String, MarketPlugin>()
+        cleanPrimary.plugins.forEach { mergedById[it.id] = it }
+        cleanFallback.plugins.forEach { candidate ->
+            val existing = mergedById[candidate.id]
+            if (existing == null) {
+                mergedById[candidate.id] = candidate
+            } else {
+                val winner = if (compareSemver(candidate.version, existing.version) > 0) {
+                    candidate
+                } else {
+                    existing
+                }
+                val other = if (winner === candidate) existing else candidate
+                mergedById[candidate.id] = winner.copy(
+                    fallbackUrl = winner.fallbackUrl.ifBlank { other.fallbackUrl },
+                )
+            }
+        }
+        return cleanPrimary.copy(plugins = mergedById.values.toList())
+    }
+
+    private fun compareSemver(a: String, b: String): Int {
+        val pa = a.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+        val pb = b.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+        val len = maxOf(pa.size, pb.size)
+        for (i in 0 until len) {
+            val diff = (pa.getOrElse(i) { 0 }).compareTo(pb.getOrElse(i) { 0 })
+            if (diff != 0) return diff
+        }
+        return 0
     }
 
     private fun fetchCatalog(url: String): MarketCatalog {
@@ -226,75 +306,88 @@ class PluginMarketViewModel(
             downloadBundled(plugin, temp, target)
             return
         }
-        var connection: HttpURLConnection? = null
-        try {
-            val http = URL(plugin.url).openConnection() as HttpURLConnection
-            connection = http
-            http.connectTimeout = 10_000
-            http.readTimeout = 30_000
-            http.requestMethod = "GET"
-            http.instanceFollowRedirects = true
-            http.setRequestProperty("User-Agent", "OpeningSchool/${plugin.version}")
-            if (http.responseCode !in 200..299) {
-                throw IOException("HTTP ${http.responseCode}")
+        val urls = listOf(plugin.url, plugin.fallbackUrl)
+            .filter { it.startsWith("https://") }
+            .distinct()
+        if (urls.isEmpty()) {
+            _downloads.update {
+                it + (plugin.id to MarketDownload.Failed("缺少有效的 HTTPS 下载地址"))
             }
-            val total = http.contentLengthLong.takeIf { it > 0 } ?: plugin.sizeBytes
-            val digest = MessageDigest.getInstance("SHA-256")
-            var copied = 0L
-            var shown = -1
-            http.inputStream.use { input ->
-                temp.outputStream().use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        copied += read
-                        val percent = if (total > 0) {
-                            ((copied * 100) / total).toInt().coerceIn(0, 100)
-                        } else {
-                            0
-                        }
-                        if (percent != shown && (percent == 100 || percent % 2 == 0)) {
-                            shown = percent
-                            _downloads.update {
-                                it + (plugin.id to MarketDownload.Downloading(percent / 100f))
+            return
+        }
+        var lastError: Exception? = null
+        for (sourceUrl in urls) {
+            temp.delete()
+            _downloads.update { it + (plugin.id to MarketDownload.Downloading(0f)) }
+            var connection: HttpURLConnection? = null
+            try {
+                val http = URL(sourceUrl).openConnection() as HttpURLConnection
+                connection = http
+                http.connectTimeout = 10_000
+                http.readTimeout = 30_000
+                http.requestMethod = "GET"
+                http.instanceFollowRedirects = true
+                http.setRequestProperty("User-Agent", "OpeningSchool/${plugin.version}")
+                if (http.responseCode !in 200..299) {
+                    throw IOException("HTTP ${http.responseCode}")
+                }
+                val total = http.contentLengthLong.takeIf { it > 0 } ?: plugin.sizeBytes
+                val digest = MessageDigest.getInstance("SHA-256")
+                var copied = 0L
+                var shown = -1
+                http.inputStream.use { input ->
+                    temp.outputStream().use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            copied += read
+                            val percent = if (total > 0) {
+                                ((copied * 100) / total).toInt().coerceIn(0, 100)
+                            } else {
+                                0
+                            }
+                            if (percent != shown && (percent == 100 || percent % 2 == 0)) {
+                                shown = percent
+                                _downloads.update {
+                                    it + (plugin.id to MarketDownload.Downloading(percent / 100f))
+                                }
                             }
                         }
                     }
                 }
-            }
-            val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-            if (plugin.sha256.isNotBlank() && !hash.equals(plugin.sha256, ignoreCase = true)) {
-                temp.delete()
-                _downloads.update {
-                    it + (plugin.id to MarketDownload.Failed("SHA-256 校验失败"))
+                val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                if (plugin.sha256.isNotBlank() && !hash.equals(plugin.sha256, ignoreCase = true)) {
+                    temp.delete()
+                    throw IOException("SHA-256 校验失败")
                 }
+                if (target.isFile) target.delete()
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
+                _downloads.update {
+                    it + (
+                        plugin.id to MarketDownload.Ready(
+                            file = target,
+                            verified = plugin.sha256.isNotBlank(),
+                        )
+                        )
+                }
+                AppLog.i("Market", "下载完成 ${plugin.id} ($copied bytes) <- $sourceUrl")
                 return
-            }
-            if (target.isFile) target.delete()
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
+            } catch (error: Exception) {
                 temp.delete()
+                lastError = error
+                AppLog.w("Market", "下载源失败 ${plugin.id} ($sourceUrl): ${error.message}")
+            } finally {
+                connection?.disconnect()
             }
-            _downloads.update {
-                it + (
-                    plugin.id to MarketDownload.Ready(
-                        file = target,
-                        verified = plugin.sha256.isNotBlank(),
-                    )
-                    )
-            }
-            AppLog.i("Market", "下载完成 ${plugin.id} ($copied bytes)")
-        } catch (error: Exception) {
-            temp.delete()
-            AppLog.w("Market", "下载失败 ${plugin.id}: ${error.message}")
-            _downloads.update {
-                it + (plugin.id to MarketDownload.Failed(error.message ?: "下载失败"))
-            }
-        } finally {
-            connection?.disconnect()
+        }
+        _downloads.update {
+            it + (plugin.id to MarketDownload.Failed(lastError?.message ?: "下载失败"))
         }
     }
 

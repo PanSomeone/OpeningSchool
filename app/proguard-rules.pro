@@ -27,5 +27,8 @@
 -keep class kotlin.** { *; }
 -dontwarn kotlin.**
 
+# Keep desktop AppWidgetProviders and snapshot helper intact under R8.
+-keep class com.openschedule.app.widget.** { *; }
+
 # Host-side loader entry points used reflectively by plugins are kept above;
 # plugin classes themselves live in their own APK and are never minified here.

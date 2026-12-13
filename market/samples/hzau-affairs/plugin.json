@@ -1,0 +1,12 @@
+{
+  "id": "hzau.affairs",
+  "name": "学工请假与狮山指南",
+  "description": "集合新学工请假服务目录与审批记录、校园维修/公寓/西苑速购等数智后勤入口，以及免登录狮山生活指南与百团广场。",
+  "version": "2.1.0",
+  "apiVersion": 2,
+  "type": "native",
+  "entry": "classes.dex",
+  "entryClass": "com.openschedule.plugin.hzau.affairs.AffairsAndGuidePlugin",
+  "iconKey": "list",
+  "author": "OpeningSchool"
+}

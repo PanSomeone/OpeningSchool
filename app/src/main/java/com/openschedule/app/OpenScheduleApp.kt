@@ -6,6 +6,7 @@ import com.openschedule.BuildConfig
 import com.openschedule.adapter.zhengfang.ZhengfangImporter
 import com.openschedule.core.data.AnnouncementStore
 import com.openschedule.core.data.AppLog
+import com.openschedule.core.data.CampusAccountStore
 import com.openschedule.core.data.ExternalAdapterCatalog
 import com.openschedule.core.data.NativePluginCatalog
 import com.openschedule.core.data.NativePluginRuntime
@@ -41,6 +42,7 @@ class AppGraph(context: Context) {
     val settingsStore = SettingsStore(context)
     val weatherStore = WeatherStore(context)
     val announcementStore = AnnouncementStore(context)
+    val campusAccountStore = CampusAccountStore(context)
     val moduleStore = PluginModuleStore(context)
     val externalAdapters = ExternalAdapterCatalog(context)
 
@@ -59,6 +61,7 @@ class AppGraph(context: Context) {
         hostVersion = BuildConfig.VERSION_NAME,
         modules = moduleStore.modules,
         moduleToggle = moduleStore::setEnabled,
+        campusAccountStore = campusAccountStore,
     ).also {
         it.refresh()
         it.start()

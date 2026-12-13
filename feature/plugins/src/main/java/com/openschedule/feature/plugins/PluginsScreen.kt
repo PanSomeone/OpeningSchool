@@ -2,8 +2,11 @@ package com.openschedule.feature.plugins
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,8 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Refresh
@@ -52,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +82,9 @@ import com.openschedule.core.ui.LocalFloatingNavSpace
 import com.openschedule.core.ui.NavIcons
 import com.openschedule.core.ui.ScreenHeader
 import com.openschedule.core.ui.SectionTitle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -111,10 +120,47 @@ fun PluginsScreen(
     var showMarket by remember { mutableStateOf(false) }
     var uninstalling by remember { mutableStateOf<BuiltInPluginUi?>(null) }
     var removingModule by remember { mutableStateOf<InstalledModule?>(null) }
+    var batchMode by remember { mutableStateOf(false) }
+    var batchSelected by remember { mutableStateOf(setOf<String>()) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
     val importers by viewModel.importers.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val localImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    val tmp = File(context.cacheDir, "local-import-${System.currentTimeMillis()}.osplugin")
+                    try {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            tmp.outputStream().use { out -> input.copyTo(out) }
+                        } ?: return@withContext Result.failure<String>(IllegalStateException("无法读取所选文件"))
+                        moduleStore.install(tmp, "").map { "${it.manifest.name} (v${it.manifest.version})" }
+                    } finally {
+                        tmp.delete()
+                    }
+                }
+                res.fold(
+                    onSuccess = { name ->
+                        onRefreshNative()
+                        Toast.makeText(context, "已安装本地模块：$name", Toast.LENGTH_SHORT).show()
+                    },
+                    onFailure = { err ->
+                        Toast.makeText(context, "导入失败：${err.message}", Toast.LENGTH_LONG).show()
+                    },
+                )
+            }
+        }
+    }
 
     BackHandler(enabled = showMarket) { showMarket = false }
+    BackHandler(enabled = batchMode && !showMarket) {
+        batchMode = false
+        batchSelected = emptySet()
+    }
 
     if (showMarket) {
         PluginMarket(
@@ -134,11 +180,138 @@ fun PluginsScreen(
             it.manifest.apiVersion == ModuleManifest.API_V2 &&
                 it.manifest.type != ModuleManifest.TYPE_NATIVE
         }
+        val allSelectableKeys = buildList {
+            installed.forEach { add("builtin:${it.id}") }
+            installedModules.forEach { add("js:${it.manifest.id}") }
+            nativePlugins.forEach { add("native:${it.id}") }
+        }
+        val deletableSelectedCount = batchSelected.count { key ->
+            when {
+                key.startsWith("js:") -> true
+                key.startsWith("native:") -> {
+                    val nid = key.removePrefix("native:")
+                    nativePlugins.any { it.id == nid && it.source == NativePluginSource.DEX_MODULE }
+                }
+                else -> false
+            }
+        }
+        fun toggleKey(key: String) {
+            batchSelected = if (key in batchSelected) batchSelected - key else batchSelected + key
+        }
+        fun applyBatchEnable(enable: Boolean) {
+            var count = 0
+            batchSelected.forEach { key ->
+                when {
+                    key.startsWith("builtin:") -> {
+                        val bid = key.removePrefix("builtin:")
+                        if (enable) onInstall(bid) else onUninstall(bid)
+                        count++
+                    }
+                    key.startsWith("js:") -> {
+                        moduleStore.setEnabled(key.removePrefix("js:"), enable)
+                        count++
+                    }
+                    key.startsWith("native:") -> {
+                        onToggleNative(key.removePrefix("native:"), enable)
+                        count++
+                    }
+                }
+            }
+            if (count > 0) {
+                Toast.makeText(
+                    context,
+                    if (enable) "已启用 $count 个模块" else "已停用 $count 个模块",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            batchMode = false
+            batchSelected = emptySet()
+        }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            ScreenHeader(title = "插件") {
+            ScreenHeader(title = if (batchMode) "批量管理" else "插件") {
+                if (allSelectableKeys.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            batchMode = !batchMode
+                            batchSelected = emptySet()
+                        },
+                    ) {
+                        Icon(
+                            if (batchMode) Icons.Filled.DoneAll else Icons.Filled.Checklist,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (batchMode) "完成" else "批量管理")
+                    }
+                }
                 IconButton(onClick = onOpenSettings) {
                     Icon(Icons.Filled.Settings, contentDescription = "设置")
+                }
+            }
+
+            if (batchMode) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 10.dp),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val allChecked = allSelectableKeys.isNotEmpty() &&
+                                allSelectableKeys.all { it in batchSelected }
+                            TextButton(
+                                onClick = {
+                                    batchSelected = if (allChecked) emptySet() else allSelectableKeys.toSet()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(if (allChecked) "取消全选" else "全选 (${allSelectableKeys.size})")
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "已选 ${batchSelected.size} 项",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = { applyBatchEnable(true) },
+                                enabled = batchSelected.isNotEmpty(),
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            ) { Text("批量启用", maxLines = 1) }
+                            FilledTonalButton(
+                                onClick = { applyBatchEnable(false) },
+                                enabled = batchSelected.isNotEmpty(),
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            ) { Text("批量停用", maxLines = 1) }
+                            FilledTonalButton(
+                                onClick = { confirmBatchDelete = true },
+                                enabled = deletableSelectedCount > 0,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    if (deletableSelectedCount > 0) "删除($deletableSelectedCount)" else "批量删除",
+                                    color = if (deletableSelectedCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -175,8 +348,12 @@ fun PluginsScreen(
                             }
                         }
                         installed.forEachIndexed { index, plugin ->
+                            val key = "builtin:${plugin.id}"
                             PluginInstalledRow(
                                 plugin = plugin,
+                                batchMode = batchMode,
+                                checked = key in batchSelected,
+                                onToggleSelect = { toggleKey(key) },
                                 onOpen = { onOpenPlugin(plugin.id) },
                                 onSettings = { onOpenPluginSettings(plugin.id) },
                                 onRemove = { uninstalling = plugin },
@@ -197,10 +374,14 @@ fun PluginsScreen(
                             )
                         }
                         installedModules.forEachIndexed { index, module ->
+                            val key = "js:${module.manifest.id}"
                             InstalledModuleRow(
                                 module = module,
                                 state = moduleStates[module.manifest.id],
                                 openable = canOpenModule(module.manifest.id),
+                                batchMode = batchMode,
+                                checked = key in batchSelected,
+                                onToggleSelect = { toggleKey(key) },
                                 onOpen = { onOpenModule(module.manifest.id) },
                                 onToggle = {
                                     moduleStore.setEnabled(module.manifest.id, !module.enabled)
@@ -238,8 +419,12 @@ fun PluginsScreen(
                             }
                         }
                         nativePlugins.forEachIndexed { index, plugin ->
+                            val key = "native:${plugin.id}"
                             NativePluginRow(
                                 plugin = plugin,
+                                batchMode = batchMode,
+                                checked = key in batchSelected,
+                                onToggleSelect = { toggleKey(key) },
                                 onOpen = { onOpenNative(plugin.id) },
                                 onToggle = { onToggleNative(plugin.id, !plugin.enabled) },
                                 onRetry = onRefreshNative,
@@ -249,7 +434,19 @@ fun PluginsScreen(
                             }
                         }
                         if (nativePlugins.isNotEmpty()) {
-                            TextButton(onClick = onRefreshNative) { Text("重新扫描已安装插件") }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TextButton(onClick = onRefreshNative) { Text("重新扫描已安装插件") }
+                                TextButton(onClick = { localImportLauncher.launch(arrayOf("*/*")) }) {
+                                    Text("导入本地 .osplugin")
+                                }
+                            }
+                        } else {
+                            TextButton(onClick = { localImportLauncher.launch(arrayOf("*/*")) }) {
+                                Text("导入本地 .osplugin")
+                            }
                         }
                     }
                 }
@@ -287,6 +484,35 @@ fun PluginsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { removingModule = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (confirmBatchDelete) {
+        val jsToDelete = batchSelected.filter { it.startsWith("js:") }.map { it.removePrefix("js:") }
+        val nativeToDelete = batchSelected.filter { it.startsWith("native:") }
+            .map { it.removePrefix("native:") }
+            .filter { nid -> nativePlugins.any { it.id == nid && it.source == NativePluginSource.DEX_MODULE } }
+        val totalDel = jsToDelete.size + nativeToDelete.size
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            title = { Text("批量删除所选模块？") },
+            text = { Text("将从设备删除 $totalDel 个已下载模块（内置插件与外部 APK 不会被删除）。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        jsToDelete.forEach { moduleStore.remove(it) }
+                        nativeToDelete.forEach { moduleStore.remove(it) }
+                        if (nativeToDelete.isNotEmpty()) onRefreshNative()
+                        confirmBatchDelete = false
+                        batchSelected = emptySet()
+                        batchMode = false
+                        Toast.makeText(context, "已删除 $totalDel 个模块", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDelete = false }) { Text("取消") }
             },
         )
     }
@@ -338,6 +564,9 @@ private fun MarketButton(onClick: () -> Unit) {
 @Composable
 private fun PluginInstalledRow(
     plugin: BuiltInPluginUi,
+    batchMode: Boolean,
+    checked: Boolean,
+    onToggleSelect: () -> Unit,
     onOpen: () -> Unit,
     onSettings: () -> Unit,
     onRemove: () -> Unit,
@@ -345,10 +574,14 @@ private fun PluginInstalledRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .clickable(onClick = if (batchMode) onToggleSelect else onOpen)
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (batchMode) {
+            Checkbox(checked = checked, onCheckedChange = { onToggleSelect() })
+            Spacer(Modifier.width(4.dp))
+        }
         PluginIcon(plugin.iconKey)
         Column(
             modifier = Modifier
@@ -374,23 +607,25 @@ private fun PluginInstalledRow(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
-        if (plugin.hasSettings) {
-            IconButton(onClick = onSettings) {
+        if (!batchMode) {
+            if (plugin.hasSettings) {
+                IconButton(onClick = onSettings) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        contentDescription = "设置",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            IconButton(onClick = onRemove) {
                 Icon(
-                    Icons.Filled.Settings,
-                    contentDescription = "设置",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Icons.Filled.Delete,
+                    contentDescription = "移除插件",
+                    tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(20.dp),
                 )
             }
-        }
-        IconButton(onClick = onRemove) {
-            Icon(
-                Icons.Filled.Delete,
-                contentDescription = "移除插件",
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp),
-            )
         }
     }
 }
@@ -400,6 +635,9 @@ private fun InstalledModuleRow(
     module: InstalledModule,
     state: PluginRuntime.PluginState?,
     openable: Boolean,
+    batchMode: Boolean,
+    checked: Boolean,
+    onToggleSelect: () -> Unit,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
     onRemove: () -> Unit,
@@ -426,11 +664,19 @@ private fun InstalledModuleRow(
         modifier = Modifier
             .fillMaxWidth()
             .let { base ->
-                if (openable) base.clickable(onClick = onOpen) else base
+                when {
+                    batchMode -> base.clickable(onClick = onToggleSelect)
+                    openable -> base.clickable(onClick = onOpen)
+                    else -> base
+                }
             }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (batchMode) {
+            Checkbox(checked = checked, onCheckedChange = { onToggleSelect() })
+            Spacer(Modifier.width(4.dp))
+        }
         PluginIcon(module.manifest.iconKey)
         Column(
             modifier = Modifier
@@ -471,17 +717,19 @@ private fun InstalledModuleRow(
                 )
             }
         }
-        Switch(
-            checked = module.enabled,
-            onCheckedChange = { onToggle() },
-        )
-        IconButton(onClick = onRemove) {
-            Icon(
-                Icons.Filled.Delete,
-                contentDescription = "移除模块",
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp),
+        if (!batchMode) {
+            Switch(
+                checked = module.enabled,
+                onCheckedChange = { onToggle() },
             )
+            IconButton(onClick = onRemove) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "移除模块",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
@@ -489,6 +737,9 @@ private fun InstalledModuleRow(
 @Composable
 private fun NativePluginRow(
     plugin: NativePluginRuntime.PluginInfo,
+    batchMode: Boolean,
+    checked: Boolean,
+    onToggleSelect: () -> Unit,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
     onRetry: () -> Unit,
@@ -507,10 +758,14 @@ private fun NativePluginRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .clickable(onClick = if (batchMode) onToggleSelect else onOpen)
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (batchMode) {
+            Checkbox(checked = checked, onCheckedChange = { onToggleSelect() })
+            Spacer(Modifier.width(4.dp))
+        }
         PluginIcon(plugin.iconKey)
         Column(
             modifier = Modifier
@@ -571,7 +826,9 @@ private fun NativePluginRow(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
-        Switch(checked = plugin.enabled, onCheckedChange = { onToggle() })
+        if (!batchMode) {
+            Switch(checked = plugin.enabled, onCheckedChange = { onToggle() })
+        }
     }
 }
 
@@ -605,10 +862,40 @@ private fun PluginMarket(
     val marketLoading by marketViewModel.loading.collectAsStateWithLifecycle()
     val marketError by marketViewModel.error.collectAsStateWithLifecycle()
     val installedPackages by marketViewModel.installed.collectAsStateWithLifecycle()
+    val installedVersions by marketViewModel.installedVersions.collectAsStateWithLifecycle()
     val downloads by marketViewModel.downloads.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf(CATEGORY_ALL) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val localImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val tmp = File(context.cacheDir, "market-import-${System.currentTimeMillis()}.osplugin")
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { out -> input.copyTo(out) }
+                }
+                tmp.isFile && tmp.length() > 0
+            }.getOrDefault(false)
+            if (copied) {
+                marketViewModel.importLocalModule(tmp) { res ->
+                    onRefresh()
+                    res.fold(
+                        onSuccess = { label ->
+                            Toast.makeText(context, "已导入并启用：$label", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(context, "导入失败：${err.message}", Toast.LENGTH_LONG).show()
+                        },
+                    )
+                }
+            } else {
+                tmp.delete()
+                Toast.makeText(context, "无法读取所选模块包", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val needle = query.trim()
     fun matches(vararg values: String): Boolean =
@@ -619,8 +906,8 @@ private fun PluginMarket(
     val onlineForCategory = marketPlugins.filter { plugin ->
         when (category) {
             CATEGORY_BUILTIN -> false
-            CATEGORY_ADAPTER -> !plugin.category.contains("工具")
-            CATEGORY_TOOL -> plugin.category.contains("工具")
+            CATEGORY_ADAPTER -> plugin.category.contains("适配")
+            CATEGORY_TOOL -> !plugin.category.contains("适配")
             else -> true
         }
     }
@@ -629,7 +916,6 @@ private fun PluginMarket(
     }
     val showBuiltins = category == CATEGORY_ALL || category == CATEGORY_BUILTIN
     val showAdapters = category == CATEGORY_ALL || category == CATEGORY_ADAPTER
-    val showProtocol = showAdapters && needle.isBlank()
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(
@@ -640,6 +926,9 @@ private fun PluginMarket(
                 }
             },
         ) {
+            TextButton(onClick = { localImportLauncher.launch(arrayOf("*/*")) }) {
+                Text("本地导入")
+            }
             IconButton(
                 onClick = {
                     onRefresh()
@@ -691,6 +980,7 @@ private fun PluginMarket(
                     loading = marketLoading,
                     error = marketError,
                     installed = installedPackages,
+                    installedVersions = installedVersions,
                     downloads = downloads,
                     selected = selected,
                     onToggle = { id ->
@@ -858,22 +1148,6 @@ private fun PluginMarket(
                 }
             }
             }
-
-            if (showProtocol) {
-            SectionTitle("模块开发")
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "插件以 .osplugin 应用内模块分发，不安装 APK。开发、审核与上架见仓库 docs/PLUGIN_DEVELOPMENT.md。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp),
-                )
-            }
-            }
         }
     }
 }
@@ -890,6 +1164,7 @@ private fun OnlinePluginsSection(
     loading: Boolean,
     error: String?,
     installed: Set<String>,
+    installedVersions: Map<String, String>,
     downloads: Map<String, MarketDownload>,
     selected: Set<String>,
     onToggle: (String) -> Unit,
@@ -942,7 +1217,10 @@ private fun OnlinePluginsSection(
             }
 
             val selectable = plugins.filter { plugin ->
-                plugin.id !in installed && when (downloads[plugin.id]) {
+                val curVer = installedVersions[plugin.id].orEmpty()
+                val updatable = plugin.id in installed && plugin.isModule && curVer.isNotBlank() &&
+                    compareSemverUi(plugin.version, curVer) > 0
+                (plugin.id !in installed || updatable) && when (downloads[plugin.id]) {
                     is MarketDownload.Downloading,
                     is MarketDownload.Queued,
                     is MarketDownload.Ready,
@@ -994,9 +1272,14 @@ private fun OnlinePluginsSection(
 
             plugins.forEachIndexed { index, plugin ->
                 val download = downloads[plugin.id] ?: MarketDownload.Idle
+                val installedVer = installedVersions[plugin.id]
+                val hasUpdate = plugin.id in installed && plugin.isModule &&
+                    !installedVer.isNullOrBlank() && compareSemverUi(plugin.version, installedVer) > 0
                 OnlinePluginRow(
                     plugin = plugin,
                     installed = plugin.id in installed,
+                    installedVersion = installedVer,
+                    hasUpdate = hasUpdate,
                     download = download,
                     selected = plugin.id in selected,
                     selectable = selectable.any { it.id == plugin.id },
@@ -1017,6 +1300,8 @@ private fun OnlinePluginsSection(
 private fun OnlinePluginRow(
     plugin: MarketPlugin,
     installed: Boolean,
+    installedVersion: String?,
+    hasUpdate: Boolean,
     download: MarketDownload,
     selected: Boolean,
     selectable: Boolean,
@@ -1055,7 +1340,9 @@ private fun OnlinePluginRow(
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.weight(1f),
                 )
-                if (installed) {
+                if (hasUpdate && installedVersion != null) {
+                    Tag("v$installedVersion → v${plugin.version}")
+                } else if (installed) {
                     Tag("已安装")
                 } else if (plugin.version.isNotBlank()) {
                     Tag("v${plugin.version}")
@@ -1136,7 +1423,9 @@ private fun OnlinePluginRow(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(5.dp))
-                        Text(if (plugin.isModule) "启用模块" else "安装")
+                        Text(
+                            if (hasUpdate) "启用更新" else if (plugin.isModule) "启用模块" else "安装",
+                        )
                     }
                 }
 
@@ -1155,7 +1444,14 @@ private fun OnlinePluginRow(
                     TextButton(onClick = onDownload) { Text("重试") }
                 }
 
-                else -> if (!installed) {
+                else -> if (hasUpdate) {
+                    Button(
+                        onClick = onDownload,
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
+                        Text("更新到 v${plugin.version}")
+                    }
+                } else if (!installed) {
                     FilledTonalButton(
                         onClick = onDownload,
                         modifier = Modifier.padding(top = 4.dp),
@@ -1166,6 +1462,17 @@ private fun OnlinePluginRow(
             }
         }
     }
+}
+
+private fun compareSemverUi(a: String, b: String): Int {
+    val pa = a.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+    val pb = b.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+    val len = maxOf(pa.size, pb.size)
+    for (i in 0 until len) {
+        val diff = (pa.getOrElse(i) { 0 }).compareTo(pb.getOrElse(i) { 0 })
+        if (diff != 0) return diff
+    }
+    return 0
 }
 
 private fun formatSize(bytes: Long): String {

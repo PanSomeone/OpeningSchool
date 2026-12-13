@@ -1,10 +1,10 @@
 {
-  "version": "1.1.4",
-  "title": "开源大学 1.1.4",
-  "notes": "1.1.4：原生插件全面可用\n- 修复原生插件一直显示「需要插件 API ≤ 1」而无法打开的问题（宿主 API 版本升至 2）\n- 插件加载失败时不再变成点不动的行：显示具体错误、来源，并提供「重试加载」\n- 插件列表区分 APK / 应用内模块，模块与 APK 插件统一展示与启停\n- 修复原生模块的 classes.dex 被 JS 运行时误当脚本解析\n- 校历插件（hzau.calendar）可从插件市场直接安装使用，含主页「教学周」组件",
+  "version": "1.2.2",
+  "title": "开源大学 1.2.2",
+  "notes": "1.2.2 更新要点：\n- 修复处于插件页面时点击底部导航栏无法返回主页/课表/设置的问题\n- 插件管理新增「批量管理」（批量启用 / 批量停用 / 批量删除）\n- 主页新增四种样式切换（卡片组件 / 桌面网格 / 灵动圆盘 / 极简清单），更换全新应用图标\n- 修复桌面小组件无法正常显示与刷新的问题，新增 4×2「全天课表」小组件；充电桩支持关注置顶与仅展示关注桩\n- 课表外观设置预览改为 1:1 实时同步展示；智慧校巴内嵌实时地图；智慧场馆升级全原生 CAS 免登适配；校历支持个人考试同步与移除已同步日程",
   "pageUrl": "https://gitee.com/PanSomeone/OpeningSchool/releases",
-  "apkUrl": "https://gitee.com/PanSomeone/OpeningSchool/raw/main/releases/OpeningSchool-1.1.4.apk",
-  "fallbackApkUrl": "https://github.com/PanSomeone/OpeningSchool/releases/download/v1.1.4/OpeningSchool-1.1.4.apk",
-  "sha256": "a02baf7626d4d148d15d8fab15f97f52daec43c35d4d9fd1d8a57960a212726a",
-  "sizeBytes": 3914469
+  "apkUrl": "https://gitee.com/PanSomeone/OpeningSchool/raw/main/releases/OpeningSchool-1.2.2.apk",
+  "fallbackApkUrl": "https://github.com/PanSomeone/OpeningSchool/releases/download/v1.2.2/OpeningSchool-1.2.2.apk",
+  "sha256": "f1409efb89e7bb10a3e9973ff8133266588b3ae4004241ac014212953ffad376",
+  "sizeBytes": 4315539
 }

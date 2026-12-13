@@ -1,12 +1,15 @@
 package com.openschedule.feature.settings
 
+import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -76,6 +79,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,6 +88,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.openschedule.core.data.AnnouncementStore
 import com.openschedule.core.data.AppLog
+import com.openschedule.core.data.CampusAccountStore
+import com.openschedule.core.data.CampusLoginResult
 import com.openschedule.core.model.MAX_NAV_SLOTS
 import com.openschedule.core.model.NavSlot
 import com.openschedule.core.model.ThemeMode
@@ -105,6 +111,8 @@ fun SettingsScreen(
     hiddenPluginIds: Set<String> = emptySet(),
     announcementStore: AnnouncementStore,
     updateViewModel: UpdateViewModel,
+    campusAccountStore: CampusAccountStore? = null,
+    onCampusAccountChanged: () -> Unit = {},
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
@@ -172,6 +180,13 @@ fun SettingsScreen(
                     .padding(bottom = LocalFloatingNavSpace.current + 24.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+            if (campusAccountStore != null) {
+                CampusAccountSection(
+                    store = campusAccountStore,
+                    onChanged = onCampusAccountChanged,
+                )
+            }
+            DesktopWidgetsSection()
             SectionTitle("外观")
             SettingsCard {
                 Column(modifier = Modifier.padding(vertical = 10.dp)) {
@@ -907,3 +922,327 @@ private fun NavLabelDialog(
 }
 
 private const val MAX_NAV_LABEL = 6
+
+@Composable
+private fun CampusAccountSection(
+    store: CampusAccountStore,
+    onChanged: () -> Unit,
+) {
+    val account by store.account.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var studentId by remember(account.username) { mutableStateOf(account.username) }
+    var password by remember(account.password) { mutableStateOf(account.password) }
+    var smsCode by remember { mutableStateOf("") }
+    var mfaSessionId by remember { mutableStateOf<String?>(null) }
+    var mfaPhone by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    SectionTitle("华农统一账号")
+    SettingsCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (account.isConfigured) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.Person,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 10.dp),
+                    ) {
+                        Text(
+                            text = account.displayName.ifBlank { account.username },
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = "学号 ${account.username}" +
+                                if (account.portalToken.isNotBlank()) " · 已授权" else " · 待验证",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        enabled = !loading,
+                        onClick = {
+                            store.clear()
+                            studentId = ""
+                            password = ""
+                            mfaSessionId = null
+                            statusText = "已退出校园账号"
+                            onChanged()
+                        },
+                    ) {
+                        Text("退出", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !loading,
+                        onClick = {
+                            loading = true
+                            statusText = "正在验证校园网登录..."
+                            scope.launch {
+                                when (val res = store.loginAndVerify(account.username, account.password)) {
+                                    is CampusLoginResult.Success -> {
+                                        mfaSessionId = null
+                                        statusText = "已刷新登录态（${res.displayName}）"
+                                        onChanged()
+                                    }
+                                    is CampusLoginResult.MfaRequired -> {
+                                        mfaSessionId = res.sessionId
+                                        mfaPhone = res.phone
+                                        statusText = "需短信验证（${res.phone}）"
+                                    }
+                                    is CampusLoginResult.Error -> {
+                                        statusText = "刷新失败：${res.message}"
+                                    }
+                                }
+                                loading = false
+                            }
+                        },
+                    ) {
+                        Text(if (loading) "验证中..." else "刷新登录态")
+                    }
+                }
+            } else {
+                OutlinedTextField(
+                    value = studentId,
+                    onValueChange = { studentId = it },
+                    label = { Text("学号") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("统一身份认证密码") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !loading && studentId.isNotBlank() && password.isNotBlank(),
+                        onClick = {
+                            loading = true
+                            statusText = "正在登录..."
+                            scope.launch {
+                                when (val res = store.loginAndVerify(studentId, password)) {
+                                    is CampusLoginResult.Success -> {
+                                        mfaSessionId = null
+                                        statusText = "登录成功：${res.displayName}"
+                                        onChanged()
+                                    }
+                                    is CampusLoginResult.MfaRequired -> {
+                                        mfaSessionId = res.sessionId
+                                        mfaPhone = res.phone
+                                        statusText = "触发短信验证（${res.phone}）"
+                                    }
+                                    is CampusLoginResult.Error -> {
+                                        statusText = "登录失败：${res.message}"
+                                    }
+                                }
+                                loading = false
+                            }
+                        },
+                    ) {
+                        Text(if (loading) "登录中..." else "登录并共享给全部插件")
+                    }
+                    TextButton(
+                        enabled = !loading && studentId.isNotBlank() && password.isNotBlank(),
+                        onClick = {
+                            store.save(username = studentId, password = password)
+                            statusText = "已保存账号"
+                            onChanged()
+                        },
+                    ) {
+                        Text("仅保存")
+                    }
+                }
+            }
+
+            if (mfaSessionId != null) {
+                OutlinedTextField(
+                    value = smsCode,
+                    onValueChange = { smsCode = it },
+                    label = { Text("短信验证码（$mfaPhone）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        enabled = !loading,
+                        onClick = {
+                            val sid = mfaSessionId ?: return@TextButton
+                            loading = true
+                            scope.launch {
+                                val r = store.sendSmsCode(sid)
+                                statusText = if (r.isSuccess) "验证码已发送" else "发送失败：${r.exceptionOrNull()?.message}"
+                                loading = false
+                            }
+                        },
+                    ) {
+                        Text("发送验证码")
+                    }
+                    Button(
+                        enabled = !loading && smsCode.isNotBlank(),
+                        onClick = {
+                            val sid = mfaSessionId ?: return@Button
+                            loading = true
+                            scope.launch {
+                                when (val res = store.submitSmsCode(studentId, password, sid, smsCode)) {
+                                    is CampusLoginResult.Success -> {
+                                        mfaSessionId = null
+                                        smsCode = ""
+                                        statusText = "验证通过：${res.displayName}"
+                                        onChanged()
+                                    }
+                                    is CampusLoginResult.MfaRequired -> statusText = "请重新输入验证码"
+                                    is CampusLoginResult.Error -> statusText = "验证失败：${res.message}"
+                                }
+                                loading = false
+                            }
+                        },
+                    ) {
+                        Text("提交验证")
+                    }
+                }
+            }
+
+            if (!statusText.isNullOrBlank()) {
+                Text(
+                    text = statusText.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+private data class WidgetCatalogItem(
+    val title: String,
+    val size: String,
+    val providerClassName: String,
+)
+
+private val DESKTOP_WIDGET_ITEMS = listOf(
+    WidgetCatalogItem(
+        title = "左课表 + 右校园分栏",
+        size = "4×2",
+        providerClassName = "com.openschedule.app.widget.SplitDashboardWidgetProvider",
+    ),
+    WidgetCatalogItem(
+        title = "下一节课",
+        size = "2×1",
+        providerClassName = "com.openschedule.app.widget.NextCourseWidgetProvider",
+    ),
+    WidgetCatalogItem(
+        title = "今日紧凑课表",
+        size = "2×2",
+        providerClassName = "com.openschedule.app.widget.CompactTodayWidgetProvider",
+    ),
+    WidgetCatalogItem(
+        title = "全天课表",
+        size = "4×2",
+        providerClassName = "com.openschedule.app.widget.FullDay4x2WidgetProvider",
+    ),
+    WidgetCatalogItem(
+        title = "今明两日课表",
+        size = "4×2",
+        providerClassName = "com.openschedule.app.widget.TwoDayScheduleWidgetProvider",
+    ),
+    WidgetCatalogItem(
+        title = "垂直全天课表",
+        size = "4×4",
+        providerClassName = "com.openschedule.app.widget.DailyListWidgetProvider",
+    ),
+    WidgetCatalogItem(
+        title = "校园实时数据",
+        size = "2×2",
+        providerClassName = "com.openschedule.app.widget.CampusLiveWidgetProvider",
+    ),
+)
+
+@Composable
+private fun DesktopWidgetsSection() {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+
+    SectionTitle("桌面小组件")
+    SettingsCard {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("一键添加桌面小组件", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "共 ${DESKTOP_WIDGET_ITEMS.size} 种规格（含 4×2 左课表右校园分栏）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (expanded) {
+                DESKTOP_WIDGET_ITEMS.forEachIndexed { index, item ->
+                    if (index > 0) HorizontalDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.title, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                item.size,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { requestPinDesktopWidget(context, item) },
+                        ) {
+                            Text("添加")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun requestPinDesktopWidget(context: Context, item: WidgetCatalogItem) {
+    val manager = AppWidgetManager.getInstance(context)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.isRequestPinAppWidgetSupported) {
+        val provider = ComponentName(context.packageName, item.providerClassName)
+        val ok = manager.requestPinAppWidget(provider, null, null)
+        if (!ok) {
+            Toast.makeText(context, "请在系统桌面长按添加「${item.title}」", Toast.LENGTH_SHORT).show()
+        }
+    } else {
+        Toast.makeText(context, "当前桌面不支持直接固定，请从系统小组件列表添加", Toast.LENGTH_SHORT).show()
+    }
+}

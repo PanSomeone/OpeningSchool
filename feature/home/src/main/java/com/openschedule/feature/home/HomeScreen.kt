@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,7 +27,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.OpenInFull
@@ -52,6 +56,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.openschedule.core.model.AppSettings
 import com.openschedule.core.model.Course
 import com.openschedule.core.model.CourseSlot
 import com.openschedule.core.model.HomeLayout
@@ -83,8 +90,10 @@ import com.openschedule.core.model.HomeWidgetPlacement
 import com.openschedule.core.model.Timetable
 import com.openschedule.core.model.WeekMath
 import com.openschedule.core.model.normalizedColor
+import com.openschedule.core.ui.LiquidGlassSurface
 import com.openschedule.core.ui.LocalCourseColors
 import com.openschedule.core.ui.LocalFloatingNavSpace
+import com.openschedule.core.ui.LocalWallpaperActive
 import com.openschedule.core.ui.NavIcons
 import com.openschedule.core.ui.ScreenHeader
 import kotlinx.coroutines.delay
@@ -92,13 +101,26 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 data class HomeShortcut(
     val id: String,
     val label: String,
     val iconKey: String,
     val installed: Boolean,
+)
+
+data class HomeAppEntry(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val iconKey: String,
+    val accentHex: Long = 0xFF1F5EFF,
+    val isPlugin: Boolean = false,
 )
 
 /** A widget supplied by a plugin module. */
@@ -134,6 +156,7 @@ private val SIZE_OPTIONS = listOf(
 private const val TYPE_FOLDER = "folder"
 private const val CELL_HEIGHT_DP = 122
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
@@ -145,6 +168,10 @@ fun HomeScreen(
     onOpen: (String) -> Unit,
     unreadAnnouncements: Int = 0,
     onOpenAnnouncements: () -> Unit = {},
+    homeStyle: String = AppSettings.HOME_STYLE_WIDGETS,
+    onHomeStyleChange: (String) -> Unit = {},
+    allApps: List<HomeAppEntry> = emptyList(),
+    onOpenApp: (String) -> Unit = onOpen,
 ) {
     val timetable by viewModel.timetable.collectAsStateWithLifecycle()
     val weather by viewModel.weather.collectAsStateWithLifecycle()
@@ -184,6 +211,7 @@ fun HomeScreen(
     val todayFinished = allTodayCourses.isNotEmpty() && todayCourses.isEmpty()
 
     var editMode by remember { mutableStateOf(false) }
+    var showStylePicker by remember { mutableStateOf(false) }
     var showWeather by remember { mutableStateOf(false) }
     var pickerCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var sizingId by remember { mutableStateOf<String?>(null) }
@@ -192,6 +220,21 @@ fun HomeScreen(
     var openFolderId by remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    val effectiveApps = remember(allApps, shortcuts) {
+        if (allApps.isNotEmpty()) {
+            allApps
+        } else {
+            shortcuts.filter { it.installed }.map {
+                HomeAppEntry(
+                    id = it.id,
+                    title = it.label,
+                    subtitle = "常用功能",
+                    iconKey = it.iconKey,
+                )
+            }
+        }
+    }
 
     if (showWeather) {
         WeatherScreen(
@@ -307,8 +350,16 @@ fun HomeScreen(
                             }
                         }
                     }
-                    IconButton(onClick = { editMode = true }) {
-                        Icon(Icons.Filled.Edit, contentDescription = "编辑主页")
+                    IconButton(onClick = {
+                        editMode = false
+                        showStylePicker = true
+                    }) {
+                        Icon(Icons.Filled.DashboardCustomize, contentDescription = "切换主页样式")
+                    }
+                    if (homeStyle == AppSettings.HOME_STYLE_WIDGETS) {
+                        IconButton(onClick = { editMode = true }) {
+                            Icon(Icons.Filled.Edit, contentDescription = "编辑主页")
+                        }
                     }
                 }
             }
@@ -330,7 +381,7 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 4.dp, top = 4.dp),
                 )
-                if (editMode) {
+                if (editMode && homeStyle == AppSettings.HOME_STYLE_WIDGETS) {
                     Text(
                         text = "长按拖动，点空白格添加；右上角改大小",
                         style = MaterialTheme.typography.bodySmall,
@@ -340,56 +391,102 @@ fun HomeScreen(
                 }
                 Spacer(Modifier.height(10.dp))
 
-                HomeCanvas(
-                    layout = safeLayout,
-                    editMode = editMode,
-                    meta = meta,
-                    externalWidgets = externalWidgets,
-                    shortcuts = installedShortcuts,
-                    timetable = timetable,
-                    timetableEnabled = timetableEnabled,
-                    todayCourses = todayCourses,
-                    todayFinished = todayFinished,
-                    weather = weather,
-                    loadingWeather = loadingWeather,
-                    onOpen = onOpen,
-                    onOpenWeather = { showWeather = true },
-                    onPickCell = { row, col -> pickerCell = row to col },
-                    onRequestSize = {
-                        sizingId = it
-                        sizeError = null
-                    },
-                    onRequestFolderConfig = { folderConfigId = it },
-                    onOpenFolder = { openFolderId = it },
-                    onMove = { id, row, col ->
-                        val moved = movedWidgets(safeLayout.widgets, id, row, col)
-                        if (moved == null) {
-                            showMessage("目标位置放不下")
-                        } else {
-                            persist(safeLayout.copy(widgets = moved))
-                        }
-                    },
-                    onRemove = { id ->
-                        persist(safeLayout.copy(widgets = safeLayout.widgets.filterNot { it.id == id }))
-                    },
-                )
+                when (homeStyle) {
+                    AppSettings.HOME_STYLE_LAUNCHER -> {
+                        HomeLauncherMode(
+                            week = week,
+                            timetableEnabled = timetableEnabled,
+                            todayCourses = todayCourses,
+                            todayFinished = todayFinished,
+                            timetable = timetable,
+                            weather = weather,
+                            loadingWeather = loadingWeather,
+                            apps = effectiveApps,
+                            onOpenWeather = { showWeather = true },
+                            onOpenApp = onOpenApp,
+                        )
+                    }
 
-                if (editMode) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        TextButton(
-                            onClick = ::addRow,
-                            enabled = safeLayout.rows < HomeLayout.MAX_ROWS,
-                        ) { Text("添加一行") }
-                        TextButton(
-                            onClick = ::removeLastRow,
-                            enabled = safeLayout.rows > HomeLayout.MIN_ROWS,
-                            modifier = Modifier.weight(1f),
-                        ) { Text("删除空行") }
+                    AppSettings.HOME_STYLE_DIAL -> {
+                        HomeRadialDialMode(
+                            week = week,
+                            timetableEnabled = timetableEnabled,
+                            todayCourses = todayCourses,
+                            todayFinished = todayFinished,
+                            timetable = timetable,
+                            weather = weather,
+                            apps = effectiveApps,
+                            onOpenWeather = { showWeather = true },
+                            onOpenApp = onOpenApp,
+                        )
+                    }
+
+                    AppSettings.HOME_STYLE_COMPACT -> {
+                        HomeCompactListMode(
+                            todayCourses = todayCourses,
+                            todayFinished = todayFinished,
+                            timetable = timetable,
+                            timetableEnabled = timetableEnabled,
+                            weather = weather,
+                            apps = effectiveApps,
+                            onOpenWeather = { showWeather = true },
+                            onOpenApp = onOpenApp,
+                        )
+                    }
+
+                    else -> {
+                        HomeCanvas(
+                            layout = safeLayout,
+                            editMode = editMode,
+                            meta = meta,
+                            externalWidgets = externalWidgets,
+                            shortcuts = installedShortcuts,
+                            timetable = timetable,
+                            timetableEnabled = timetableEnabled,
+                            todayCourses = todayCourses,
+                            todayFinished = todayFinished,
+                            weather = weather,
+                            loadingWeather = loadingWeather,
+                            onOpen = onOpen,
+                            onOpenWeather = { showWeather = true },
+                            onPickCell = { row, col -> pickerCell = row to col },
+                            onRequestSize = {
+                                sizingId = it
+                                sizeError = null
+                            },
+                            onRequestFolderConfig = { folderConfigId = it },
+                            onOpenFolder = { openFolderId = it },
+                            onMove = { id, row, col ->
+                                val moved = movedWidgets(safeLayout.widgets, id, row, col)
+                                if (moved == null) {
+                                    showMessage("目标位置放不下")
+                                } else {
+                                    persist(safeLayout.copy(widgets = moved))
+                                }
+                            },
+                            onRemove = { id ->
+                                persist(safeLayout.copy(widgets = safeLayout.widgets.filterNot { it.id == id }))
+                            },
+                        )
+
+                        if (editMode) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                TextButton(
+                                    onClick = ::addRow,
+                                    enabled = safeLayout.rows < HomeLayout.MAX_ROWS,
+                                ) { Text("添加一行") }
+                                TextButton(
+                                    onClick = ::removeLastRow,
+                                    enabled = safeLayout.rows > HomeLayout.MIN_ROWS,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("删除空行") }
+                            }
+                        }
                     }
                 }
             }
@@ -453,6 +550,17 @@ fun HomeScreen(
         }
     }
 
+    if (showStylePicker) {
+        HomeStylePickerSheet(
+            currentStyle = homeStyle,
+            onPick = { style ->
+                onHomeStyleChange(style)
+                showStylePicker = false
+            },
+            onDismiss = { showStylePicker = false },
+        )
+    }
+
     openFolderId?.let { id ->
         val folder = safeLayout.widgets.firstOrNull { it.id == id }
         if (folder != null) {
@@ -494,6 +602,7 @@ private fun HomeCanvas(
     onRemove: (String) -> Unit,
 ) {
     val rows = layout.rows
+    val hasWallpaper = LocalWallpaperActive.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     var dragId by remember { mutableStateOf<String?>(null) }
@@ -574,14 +683,10 @@ private fun HomeCanvas(
                         },
                 ) {
                     if (available) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (widget.type == "weather") {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            tonalElevation = if (widget.type == "weather") 0.dp else 1.dp,
+                        LiquidGlassSurface(
+                            cornerRadius = 20.dp,
+                            alpha = if (hasWallpaper) 0.92f else 1.0f,
+                            shadowElevation = if (hasWallpaper) 5.dp else 2.dp,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .alpha(if (dragging) 0.9f else 1f),
@@ -1801,3 +1906,568 @@ private fun folderEntries(
 }
 
 private val SINGLE_TYPES_ORDER = setOf("weather", "today", "date", "hotwater", "scores")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeStylePickerSheet(
+    currentStyle: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val options = listOf(
+        Triple(AppSettings.HOME_STYLE_WIDGETS, "卡片组件", "自由拖拽拼接桌面大小卡片与文件夹（默认）"),
+        Triple(AppSettings.HOME_STYLE_LAUNCHER, "桌面网格", "四列应用桌面排布，所有已装插件一屏直达"),
+        Triple(AppSettings.HOME_STYLE_DIAL, "灵动圆盘", "可旋转圆盘快捷入口，中央实时展示课程状态"),
+        Triple(AppSettings.HOME_STYLE_COMPACT, "极简清单", "今日课程摘要搭配高对比度单列插件列表"),
+    )
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "选择主页样式",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            options.forEach { (id, title, desc) ->
+                val selected = currentStyle == id
+                LiquidGlassSurface(
+                    cornerRadius = 16.dp,
+                    alpha = if (selected) 0.96f else 0.86f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = if (selected) 1.5.dp else 0.8.dp,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        .clickable { onPick(id) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeSummaryBanner(
+    week: Int,
+    timetableEnabled: Boolean,
+    todayCourses: List<TodayCourse>,
+    todayFinished: Boolean,
+    timetable: Timetable,
+    weather: WeatherUi?,
+    onOpenTimetable: () -> Unit,
+    onOpenWeather: () -> Unit,
+) {
+    val next = todayCourses.firstOrNull()
+    val nextPeriod = next?.let { timetable.period(it.slot.startPeriod) }
+    val courseTitle = when {
+        !timetableEnabled -> "课程表已停用"
+        next != null -> "下节：${next.course.name}"
+        todayFinished -> "今日课程已全部结束"
+        else -> "今日无课 · 第 $week 周"
+    }
+    val courseSub = when {
+        !timetableEnabled -> "前往插件管理开启"
+        next != null -> buildString {
+            if (nextPeriod != null) append("${nextPeriod.start} ")
+            if (next.course.location.isNotBlank()) append("· ${next.course.location}")
+        }.ifBlank { "第 ${next.slot.startPeriod}-${next.slot.endPeriod} 节" }
+        else -> "点击进入完整课表"
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        LiquidGlassSurface(
+            cornerRadius = 18.dp,
+            alpha = 0.90f,
+            modifier = Modifier
+                .weight(1.45f)
+                .clickable(onClick = onOpenTimetable),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Text(
+                    text = courseTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = courseSub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        LiquidGlassSurface(
+            cornerRadius = 18.dp,
+            alpha = 0.90f,
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onOpenWeather),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Text(
+                    text = weather?.let { "${it.temperature}°C ${it.condition}" } ?: "校园天气",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = weather?.city ?: "点击查看预报",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeLauncherMode(
+    week: Int,
+    timetableEnabled: Boolean,
+    todayCourses: List<TodayCourse>,
+    todayFinished: Boolean,
+    timetable: Timetable,
+    weather: WeatherUi?,
+    loadingWeather: Boolean,
+    apps: List<HomeAppEntry>,
+    onOpenWeather: () -> Unit,
+    onOpenApp: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        HomeSummaryBanner(
+            week = week,
+            timetableEnabled = timetableEnabled,
+            todayCourses = todayCourses,
+            todayFinished = todayFinished,
+            timetable = timetable,
+            weather = weather,
+            onOpenTimetable = { onOpenApp("timetable") },
+            onOpenWeather = onOpenWeather,
+        )
+
+        LiquidGlassSurface(
+            cornerRadius = 22.dp,
+            alpha = 0.88f,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                apps.chunked(4).forEach { rowApps ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowApps.forEach { app ->
+                            val accent = Color(app.accentHex)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenApp(app.id) }
+                                    .padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(accent.copy(alpha = 0.16f))
+                                        .border(
+                                            1.dp,
+                                            accent.copy(alpha = 0.42f),
+                                            RoundedCornerShape(16.dp),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = NavIcons.icon(app.iconKey),
+                                        contentDescription = app.title,
+                                        tint = accent,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = app.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        repeat(4 - rowApps.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeRadialDialMode(
+    week: Int,
+    timetableEnabled: Boolean,
+    todayCourses: List<TodayCourse>,
+    todayFinished: Boolean,
+    timetable: Timetable,
+    weather: WeatherUi?,
+    apps: List<HomeAppEntry>,
+    onOpenWeather: () -> Unit,
+    onOpenApp: (String) -> Unit,
+) {
+    val pages = remember(apps) { apps.chunked(8).ifEmpty { listOf(emptyList()) } }
+    var pageIdx by remember { mutableIntStateOf(0) }
+    val safePage = pageIdx.coerceIn(0, pages.lastIndex)
+    val ringApps = pages[safePage]
+    var rotationDeg by remember { mutableFloatStateOf(-90f) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        HomeSummaryBanner(
+            week = week,
+            timetableEnabled = timetableEnabled,
+            todayCourses = todayCourses,
+            todayFinished = todayFinished,
+            timetable = timetable,
+            weather = weather,
+            onOpenTimetable = { onOpenApp("timetable") },
+            onOpenWeather = onOpenWeather,
+        )
+
+        if (pages.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            ) {
+                pages.forEachIndexed { idx, _ ->
+                    val selected = idx == safePage
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                        },
+                        modifier = Modifier.clickable { pageIdx = idx },
+                    ) {
+                        Text(
+                            text = if (idx == 0) "常用圆盘" else "扩展圆盘 ${idx + 1}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        LiquidGlassSurface(
+            cornerRadius = 26.dp,
+            alpha = 0.86f,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(376.dp)
+                    .padding(12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val density = LocalDensity.current
+                val centerPxX = with(density) { (maxWidth / 2).toPx() }
+                val centerPxY = with(density) { (maxHeight / 2).toPx() }
+                val orbitRadius = (minOf(maxWidth, maxHeight) / 2 - 42.dp).coerceAtLeast(88.dp)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(safePage) {
+                            var prevAngle = 0f
+                            detectDragGestures(
+                                onDragStart = { start ->
+                                    prevAngle = (atan2(
+                                        (start.y - centerPxY).toDouble(),
+                                        (start.x - centerPxX).toDouble(),
+                                    ) * 180.0 / PI).toFloat()
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val angle = (atan2(
+                                        (change.position.y - centerPxY).toDouble(),
+                                        (change.position.x - centerPxX).toDouble(),
+                                    ) * 180.0 / PI).toFloat()
+                                    var delta = angle - prevAngle
+                                    if (delta > 180f) delta -= 360f
+                                    if (delta < -180f) delta += 360f
+                                    rotationDeg += delta
+                                    prevAngle = angle
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // Subtle orbit ring guide
+                    Box(
+                        modifier = Modifier
+                            .size(orbitRadius * 2)
+                            .border(
+                                width = 1.2.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                shape = CircleShape,
+                            ),
+                    )
+
+                    // Center hub
+                    val next = todayCourses.firstOrNull()
+                    val nextStart = next?.let { timetable.period(it.slot.startPeriod)?.start }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                        tonalElevation = 4.dp,
+                        modifier = Modifier
+                            .size(116.dp)
+                            .border(
+                                1.5.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                CircleShape,
+                            )
+                            .clickable { onOpenApp("timetable") },
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = "第 $week 周",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = next?.course?.name ?: if (todayFinished) "今日已结束" else "今日无课",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (nextStart != null) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = nextStart,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+
+                    // Orbital plugin nodes
+                    val count = ringApps.size.coerceAtLeast(1)
+                    ringApps.forEachIndexed { idx, app ->
+                        val angleRad = (rotationDeg + idx * (360f / count)) * PI / 180.0
+                        val dx = orbitRadius * cos(angleRad).toFloat()
+                        val dy = orbitRadius * sin(angleRad).toFloat()
+                        val accent = Color(app.accentHex)
+                        Column(
+                            modifier = Modifier
+                                .offset(x = dx, y = dy)
+                                .width(66.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onOpenApp(app.id) }
+                                .padding(vertical = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+                                    .border(1.5.dp, accent.copy(alpha = 0.72f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = NavIcons.icon(app.iconKey),
+                                    contentDescription = app.title,
+                                    tint = accent,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                            ) {
+                                Text(
+                                    text = app.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            text = "拖动圆盘旋转位置 · 点击中心查看完整课表",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun HomeCompactListMode(
+    todayCourses: List<TodayCourse>,
+    todayFinished: Boolean,
+    timetable: Timetable,
+    timetableEnabled: Boolean,
+    weather: WeatherUi?,
+    apps: List<HomeAppEntry>,
+    onOpenWeather: () -> Unit,
+    onOpenApp: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        HomeSummaryBanner(
+            week = WeekMath.currentWeek(
+                today = LocalDate.now(),
+                semesterStart = WeekMath.parseDate(timetable.semesterStart),
+                totalWeeks = timetable.totalWeeks,
+            ),
+            timetableEnabled = timetableEnabled,
+            todayCourses = todayCourses,
+            todayFinished = todayFinished,
+            timetable = timetable,
+            weather = weather,
+            onOpenTimetable = { onOpenApp("timetable") },
+            onOpenWeather = onOpenWeather,
+        )
+
+        LiquidGlassSurface(
+            cornerRadius = 20.dp,
+            alpha = 0.90f,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                apps.forEachIndexed { idx, app ->
+                    val accent = Color(app.accentHex)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenApp(app.id) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = NavIcons.icon(app.iconKey),
+                                contentDescription = app.title,
+                                tint = accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = app.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (app.subtitle.isNotBlank()) {
+                                Text(
+                                    text = app.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Icon(
+                            Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (idx != apps.lastIndex) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

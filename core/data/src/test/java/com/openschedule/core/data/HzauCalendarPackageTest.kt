@@ -52,7 +52,9 @@ class HzauCalendarPackageTest {
     private fun findPackage(): File? {
         var current = File("").absoluteFile
         repeat(6) {
-            val direct = File(current, "dist/hzau.calendar-1.0.0.osplugin")
+            val cloudPkg = File(current, "plugins/hzau.calendar-1.3.0.osplugin")
+            if (cloudPkg.isFile) return cloudPkg
+            val direct = File(current, "dist/hzau.calendar-1.3.0.osplugin")
             if (direct.isFile) return direct
             current = current.parentFile ?: return null
         }

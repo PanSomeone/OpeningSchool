@@ -1,0 +1,12 @@
+{
+  "id": "hzau.utilities",
+  "name": "水电网与缴费中心",
+  "description": "集合博园/荟园寝室电量绑定查询、校园网费与流量概况、财务办公概况及学费/网费/电费官方支付渠道入口（仅跳转不代扣）。",
+  "version": "2.1.0",
+  "apiVersion": 2,
+  "type": "native",
+  "entry": "classes.dex",
+  "entryClass": "com.openschedule.plugin.hzau.utilities.UtilitiesPlugin",
+  "iconKey": "bolt",
+  "author": "OpeningSchool"
+}

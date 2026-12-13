@@ -45,6 +45,8 @@ class NativePluginRuntime(
     private val modules: StateFlow<List<InstalledModule>>? = null,
     /** Relays enable/disable for DEX modules to the module store. */
     private val moduleToggle: ((String, Boolean) -> Unit)? = null,
+    /** Shared campus account store so plugins inherit login state from Settings. */
+    private val campusAccountStore: CampusAccountStore? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -91,6 +93,13 @@ class NativePluginRuntime(
 
     /** pluginId → channel → handlers, for plugin-emitted and host-emitted events. */
     private val listeners = mutableMapOf<String, MutableMap<String, MutableList<(String) -> Unit>>>()
+    private val hostListeners = mutableMapOf<String, MutableList<(String) -> Unit>>()
+
+    /** Registers a host-side listener for events emitted by native plugins (e.g. timetable.add_course). */
+    fun onPluginEvent(channel: String, handler: (payloadJson: String) -> Unit) {
+        if (channel.isBlank()) return
+        hostListeners.getOrPut(channel) { mutableListOf() } += handler
+    }
 
     private val _plugins = MutableStateFlow<List<PluginInfo>>(emptyList())
     val plugins: StateFlow<List<PluginInfo>> = _plugins.asStateFlow()
@@ -269,7 +278,7 @@ class NativePluginRuntime(
                 )
             }.getOrElse { appContext }
         } else {
-            appContext
+            null
         }
         return LoadedPlugin(descriptor, instance, packageContext)
     }
@@ -331,15 +340,34 @@ class NativePluginRuntime(
         }
 
         override fun getString(key: String, fallback: String?): String? {
-            val stored = dataStore.get(descriptor.id, key, fallback ?: "")
+            if (key.startsWith("campus.")) {
+                val shared = campusAccountStore?.getSharedKey(key)
+                if (shared != null) return shared.ifEmpty { fallback }
+            }
+            val stored = runCatching {
+                dataStore.get(descriptor.id, key, fallback ?: "")
+            }.getOrElse { fallback ?: "" }
             return if (stored.isEmpty() && fallback != null) fallback else stored
         }
 
         override fun putString(key: String, value: String) {
-            dataStore.set(descriptor.id, key, value)
+            if (key.startsWith("campus.") && campusAccountStore?.putSharedKey(key, value) == true) {
+                return
+            }
+            runCatching {
+                dataStore.set(descriptor.id, key, value)
+            }.onFailure { err ->
+                AppLog.w(
+                    "NativePlugin/${descriptor.id}",
+                    "跳过超大或无效存储写入($key, len=${value.length}): ${err.message}",
+                )
+            }
         }
 
         override fun remove(key: String) {
+            if (key.startsWith("campus.") && campusAccountStore?.removeSharedKey(key) == true) {
+                return
+            }
             dataStore.remove(descriptor.id, key)
         }
 
@@ -354,7 +382,9 @@ class NativePluginRuntime(
             val snapshot = listeners
                 .filterKeys { it != descriptor.id }
                 .map { (_, channels) -> channels.toMap() }
+            val hostHandlers = hostListeners[channel]?.toList().orEmpty()
             mainHandler.post {
+                hostHandlers.forEach { handler -> runCatching { handler(payloadJson) } }
                 snapshot.forEach { channels ->
                     channels[channel]?.forEach { handler ->
                         runCatching { handler(payloadJson) }
@@ -372,7 +402,7 @@ class NativePluginRuntime(
     private class LoadedPlugin(
         val descriptor: NativePluginDescriptor,
         val plugin: HostPlugin,
-        private val packageContext: Context,
+        private val packageContext: Context?,
     ) {
         var host: PluginHost? = null
         var screens: List<NativeScreen> = emptyList()

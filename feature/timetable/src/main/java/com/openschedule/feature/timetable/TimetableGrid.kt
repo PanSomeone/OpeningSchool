@@ -1,5 +1,6 @@
 package com.openschedule.feature.timetable
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -45,7 +46,9 @@ import com.openschedule.core.model.WeekMath
 import com.openschedule.core.model.normalizedColor
 import com.openschedule.core.ui.LocalCourseColors
 import com.openschedule.core.ui.LocalFloatingNavSpace
+import com.openschedule.core.ui.LocalIsDarkTheme
 import java.time.LocalDate
+import java.time.LocalTime
 
 @Composable
 fun TimetableGrid(
@@ -91,14 +94,35 @@ fun TimetableGrid(
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Box {
                     Row(modifier = Modifier.height(gridHeight)) {
-                        PeriodColumn(periods = periods, cellHeight = cellHeight)
+                        PeriodColumn(
+                            periods = periods,
+                            cellHeight = cellHeight,
+                            showPeriodTime = settings.showPeriodTime,
+                        )
                         visibleDays.forEach { isoDay ->
-                            val occurrences = timetable.courses
+                            val currentOccurrences = timetable.courses
                                 .flatMap { course ->
                                     course.slotsOn(isoDay, week).map { slot ->
-                                        CourseOccurrence(course, slot)
+                                        CourseOccurrence(course, slot, isCurrentWeek = true)
                                     }
                                 }
+                            val otherOccurrences = if (settings.showNonCurrentWeekCourses) {
+                                timetable.courses
+                                    .flatMap { course ->
+                                        course.effectiveSlots
+                                            .filter { it.day == isoDay && !it.occursIn(week, course.weeks) }
+                                            .filter { candidate ->
+                                                currentOccurrences.none { cur ->
+                                                    cur.slot.startPeriod <= candidate.endPeriod &&
+                                                        candidate.startPeriod <= cur.slot.endPeriod
+                                                }
+                                            }
+                                            .map { slot -> CourseOccurrence(course, slot, isCurrentWeek = false) }
+                                    }
+                            } else {
+                                emptyList()
+                            }
+                            val occurrences = (currentOccurrences + otherOccurrences)
                                 .sortedBy { it.slot.startPeriod }
 
                             DayColumn(
@@ -107,8 +131,14 @@ fun TimetableGrid(
                                 occurrences = occurrences,
                                 periodCount = periods.size,
                                 cellHeight = cellHeight,
+                                settings = settings,
                                 textScale = courseTextScale,
                                 highlight = week == currentWeek && isoDay == today.dayOfWeek.value,
+                                currentTimeFraction = if (week == currentWeek && isoDay == today.dayOfWeek.value) {
+                                    currentTimeFraction(periods)
+                                } else {
+                                    null
+                                },
                                 onCourseClick = onCourseClick,
                                 onEmptyClick = onEmptyClick,
                             )
@@ -145,7 +175,7 @@ private fun DayHeader(
     todayIso: Int,
     periodColumnWidth: androidx.compose.ui.unit.Dp,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface) {
+    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -183,7 +213,11 @@ private fun DayHeader(
 }
 
 @Composable
-private fun PeriodColumn(periods: List<com.openschedule.core.model.Period>, cellHeight: androidx.compose.ui.unit.Dp) {
+private fun PeriodColumn(
+    periods: List<com.openschedule.core.model.Period>,
+    cellHeight: androidx.compose.ui.unit.Dp,
+    showPeriodTime: Boolean,
+) {
     Column(modifier = Modifier.width(PERIOD_COLUMN_WIDTH)) {
         periods.forEach { period ->
             Column(
@@ -200,7 +234,7 @@ private fun PeriodColumn(periods: List<com.openschedule.core.model.Period>, cell
                     lineHeight = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (period.start.isNotBlank()) {
+                if (showPeriodTime && period.start.isNotBlank()) {
                     Text(
                         text = period.start,
                         fontSize = 8.sp,
@@ -208,7 +242,7 @@ private fun PeriodColumn(periods: List<com.openschedule.core.model.Period>, cell
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                if (period.end.isNotBlank()) {
+                if (showPeriodTime && period.end.isNotBlank()) {
                     Text(
                         text = period.end,
                         fontSize = 8.sp,
@@ -221,7 +255,11 @@ private fun PeriodColumn(periods: List<com.openschedule.core.model.Period>, cell
     }
 }
 
-private data class CourseOccurrence(val course: Course, val slot: CourseSlot)
+private data class CourseOccurrence(
+    val course: Course,
+    val slot: CourseSlot,
+    val isCurrentWeek: Boolean = true,
+)
 
 @Composable
 private fun DayColumn(
@@ -230,14 +268,22 @@ private fun DayColumn(
     occurrences: List<CourseOccurrence>,
     periodCount: Int,
     cellHeight: androidx.compose.ui.unit.Dp,
+    settings: AppSettings,
     textScale: Float,
     highlight: Boolean,
+    currentTimeFraction: Float?,
     onCourseClick: (Course) -> Unit,
     onEmptyClick: (day: Int, period: Int) -> Unit,
 ) {
     val cellHeightPx = with(LocalDensity.current) { cellHeight.toPx() }
     val lineColor = MaterialTheme.colorScheme.outlineVariant
+    val primaryColor = MaterialTheme.colorScheme.primary
     val colors = LocalCourseColors.current
+    val isDark = LocalIsDarkTheme.current
+    val cornerDp = settings.courseCornerRadius
+        .coerceIn(AppSettings.MIN_COURSE_CORNER_RADIUS, AppSettings.MAX_COURSE_CORNER_RADIUS)
+        .dp
+    val cardOpacity = settings.courseOpacity.coerceIn(AppSettings.MIN_COURSE_OPACITY, 1f)
 
     Box(
         modifier = modifier
@@ -260,16 +306,29 @@ private fun DayColumn(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.04f)),
+                    .background(primaryColor.copy(alpha = 0.06f)),
             )
         }
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val rowHeight = size.height / periodCount.coerceAtLeast(1)
-            for (row in 1 until periodCount) {
-                val y = row * rowHeight
-                drawLine(lineColor, start = androidx.compose.ui.geometry.Offset(0f, y), end = androidx.compose.ui.geometry.Offset(size.width, y), strokeWidth = 1f)
+        if (settings.showGridLines || currentTimeFraction != null) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                if (settings.showGridLines) {
+                    val rowHeight = size.height / periodCount.coerceAtLeast(1)
+                    for (row in 1 until periodCount) {
+                        val y = row * rowHeight
+                        drawLine(lineColor, start = androidx.compose.ui.geometry.Offset(0f, y), end = androidx.compose.ui.geometry.Offset(size.width, y), strokeWidth = 1f)
+                    }
+                    drawLine(lineColor, start = androidx.compose.ui.geometry.Offset(size.width - 0.5f, 0f), end = androidx.compose.ui.geometry.Offset(size.width - 0.5f, size.height), strokeWidth = 1f)
+                }
+                if (currentTimeFraction != null) {
+                    val y = size.height * currentTimeFraction.coerceIn(0f, 1f)
+                    drawLine(
+                        color = primaryColor.copy(alpha = 0.85f),
+                        start = androidx.compose.ui.geometry.Offset(0f, y),
+                        end = androidx.compose.ui.geometry.Offset(size.width, y),
+                        strokeWidth = 3f,
+                    )
+                }
             }
-            drawLine(lineColor, start = androidx.compose.ui.geometry.Offset(size.width - 0.5f, 0f), end = androidx.compose.ui.geometry.Offset(size.width - 0.5f, size.height), strokeWidth = 1f)
         }
 
         occurrences.forEach { occurrence ->
@@ -278,14 +337,21 @@ private fun DayColumn(
             val start = slot.startPeriod.coerceAtLeast(1)
             val end = slot.endPeriod.coerceAtMost(periodCount)
             if (start > end) return@forEach
-            val palette = colors[normalizedColor(course.color)]
-            val customColor = course.customColor?.let { Color(it.toInt()) }
-            Surface(
-                color = customColor ?: palette.container,
-                contentColor = customColor?.let {
-                    if (it.luminance() > 0.5f) Color(0xFF14161A) else Color.White
-                } ?: palette.onContainer,
-                shape = RoundedCornerShape(8.dp),
+
+            TimetableCourseCard(
+                name = course.name,
+                teacher = course.teacher,
+                location = displayLocation(course.location),
+                colorIndex = course.color,
+                customColor = course.customColor,
+                periodSpan = slot.periodSpan,
+                cardStyle = settings.courseCardStyle,
+                textScale = textScale,
+                cornerDp = cornerDp,
+                cardOpacity = cardOpacity,
+                showTeacher = settings.showCourseTeacher,
+                showLocation = settings.showCourseLocation,
+                isCurrentWeek = occurrence.isCurrentWeek,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(cellHeight * (end - start + 1) - 4.dp)
@@ -299,44 +365,119 @@ private fun DayColumn(
                             true
                         }
                     },
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp)) {
-                    Text(
-                        text = course.name,
-                        fontSize = (11f * textScale).sp,
-                        lineHeight = (12.5f * textScale).sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = if (slot.periodSpan >= 2) 3 else 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val detailColor = LocalContentColor.current.copy(alpha = 0.82f)
-                    if (course.teacher.isNotBlank()) {
-                        Text(
-                            text = course.teacher,
-                            fontSize = (8.5f * textScale).sp,
-                            lineHeight = (9.5f * textScale).sp,
-                            color = detailColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    val location = displayLocation(course.location)
-                    if (location.isNotBlank()) {
-                        Text(
-                            text = location,
-                            fontSize = (8.5f * textScale).sp,
-                            lineHeight = (9.5f * textScale).sp,
-                            color = detailColor,
-                            fontStyle = FontStyle.Italic,
-                            maxLines = if (slot.periodSpan >= 2) 3 else 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TimetableCourseCard(
+    name: String,
+    teacher: String,
+    location: String,
+    colorIndex: Int,
+    customColor: Long?,
+    periodSpan: Int,
+    cardStyle: String,
+    textScale: Float,
+    cornerDp: androidx.compose.ui.unit.Dp,
+    cardOpacity: Float,
+    showTeacher: Boolean,
+    showLocation: Boolean,
+    isCurrentWeek: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalCourseColors.current
+    val isDark = LocalIsDarkTheme.current
+    val palette = colors[normalizedColor(colorIndex)]
+    val parsedCustom = customColor?.let { Color(it.toInt()) }
+    val rawBg = parsedCustom ?: palette.container
+    val rawFg = parsedCustom?.let {
+        if (it.luminance() > 0.5f) Color(0xFF14161A) else Color.White
+    } ?: palette.onContainer
+
+    val effectiveAlpha = if (isCurrentWeek) cardOpacity else (cardOpacity * 0.42f)
+    val containerColor = when {
+        !isCurrentWeek -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = effectiveAlpha)
+        cardStyle == AppSettings.CARD_STYLE_OUTLINE ->
+            rawBg.copy(alpha = (effectiveAlpha * 0.34f).coerceAtLeast(0.18f))
+        else -> rawBg.copy(alpha = effectiveAlpha)
+    }
+    val contentColor = if (!isCurrentWeek) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        rawFg
+    }
+    val border = when {
+        !isCurrentWeek -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+        cardStyle == AppSettings.CARD_STYLE_OUTLINE ->
+            BorderStroke(1.4.dp, rawBg.copy(alpha = 0.9f))
+        cardStyle == AppSettings.CARD_STYLE_GLASS ->
+            BorderStroke(
+                1.dp,
+                if (isDark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.72f),
+            )
+        else -> null
+    }
+
+    Surface(
+        color = containerColor,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(cornerDp),
+        border = border,
+        modifier = modifier,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)) {
+            Text(
+                text = if (isCurrentWeek) name else "[非本周] $name",
+                fontSize = (11f * textScale).sp,
+                lineHeight = (12.5f * textScale).sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = if (periodSpan >= 2) 3 else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val detailColor = LocalContentColor.current.copy(alpha = 0.85f)
+            if (showTeacher && teacher.isNotBlank()) {
+                Text(
+                    text = teacher,
+                    fontSize = (8.5f * textScale).sp,
+                    lineHeight = (9.5f * textScale).sp,
+                    color = detailColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            if (showLocation && location.isNotBlank()) {
+                Text(
+                    text = location,
+                    fontSize = (8.5f * textScale).sp,
+                    lineHeight = (9.5f * textScale).sp,
+                    color = detailColor,
+                    fontStyle = FontStyle.Italic,
+                    maxLines = if (periodSpan >= 2) 3 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
+}
+
+private fun currentTimeFraction(periods: List<com.openschedule.core.model.Period>): Float? {
+    if (periods.isEmpty()) return null
+    val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
+    val firstStart = parseMinutes(periods.first().start) ?: return null
+    val lastEnd = parseMinutes(periods.last().end) ?: return null
+    if (nowMin < firstStart || nowMin > lastEnd || lastEnd <= firstStart) return null
+    return (nowMin - firstStart).toFloat() / (lastEnd - firstStart).toFloat()
+}
+
+private fun parseMinutes(hm: String): Int? {
+    val parts = hm.split(":")
+    if (parts.size != 2) return null
+    val h = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    return h * 60 + m
 }
 
 private fun displayLocation(raw: String): String =

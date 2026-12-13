@@ -1,0 +1,12 @@
+{
+  "id": "hzau.mobility",
+  "name": "校巴与充电桩",
+  "description": "免登录直连华农电动车充电桩实时空闲插孔（支持按博园/荟园/南苑等区域筛选）与智慧校巴全部线路及在线车位。",
+  "version": "2.1.0",
+  "apiVersion": 2,
+  "type": "native",
+  "entry": "classes.dex",
+  "entryClass": "com.openschedule.plugin.hzau.mobility.MobilityPlugin",
+  "iconKey": "explore",
+  "author": "OpeningSchool"
+}

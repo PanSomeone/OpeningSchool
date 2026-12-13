@@ -53,14 +53,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.openschedule.core.data.CampusAccountStore
 import com.openschedule.core.ui.LocalFloatingNavSpace
 import com.openschedule.core.ui.ScreenHeader
 import com.openschedule.core.ui.WebCaptureDialog
 import java.util.UUID
 
 @Composable
-fun ScoresScreen() {
-    val viewModel = rememberScoresViewModel()
+fun ScoresScreen(
+    campusAccountStore: CampusAccountStore? = null,
+    onOpenSettings: () -> Unit = {},
+) {
+    val viewModel = rememberScoresViewModel(campusAccountStore)
     var tab by rememberSaveable { mutableStateOf(0) }
     var peGender by rememberSaveable { mutableStateOf(PeGender.MALE.name) }
     var peValues by rememberSaveable { mutableStateOf(List(9) { "" }) }
@@ -103,7 +107,7 @@ fun ScoresScreen() {
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (tab == 0) {
-                    GpaTab(viewModel)
+                    GpaTab(viewModel, onOpenSettings)
                 } else {
                     PeTab(
                         genderName = peGender,
@@ -127,7 +131,10 @@ fun ScoresScreen() {
 }
 
 @Composable
-private fun GpaTab(viewModel: ScoresViewModel) {
+private fun GpaTab(
+    viewModel: ScoresViewModel,
+    onOpenSettings: () -> Unit,
+) {
     val courses by viewModel.courses.collectAsStateWithLifecycle()
     val included = remember(courses) { courses.filter { it.countsInGpa } }
     val gradeImporting by viewModel.gradeImporting.collectAsStateWithLifecycle()
@@ -167,10 +174,16 @@ private fun GpaTab(viewModel: ScoresViewModel) {
             )
         }
         TextButton(
+            onClick = { viewModel.syncFromCampusAccount(onOpenSettings) },
+            enabled = !gradeImporting,
+        ) {
+            Text(if (gradeImporting) "同步中..." else "一键同步")
+        }
+        TextButton(
             onClick = { showImportSheet = true },
             enabled = !gradeImporting,
         ) {
-            Text("导入")
+            Text("网页")
         }
         FilledTonalButton(
             onClick = { adding = true },
@@ -195,7 +208,7 @@ private fun GpaTab(viewModel: ScoresViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = "从教务导入，或手动添加课程成绩",
+                    text = "点右上角「一键同步」直连统一账号获取成绩，或手动添加",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),

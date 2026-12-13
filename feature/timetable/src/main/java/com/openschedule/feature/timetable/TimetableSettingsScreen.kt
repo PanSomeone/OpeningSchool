@@ -2,6 +2,7 @@ package com.openschedule.feature.timetable
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +66,7 @@ import com.openschedule.core.model.Period
 import com.openschedule.core.model.WeekMath
 import com.openschedule.core.ui.LocalCourseColors
 import com.openschedule.core.ui.LocalFloatingNavSpace
+import com.openschedule.core.ui.LocalIsDarkTheme
 import com.openschedule.core.ui.NumberStepper
 import com.openschedule.core.ui.ScreenHeader
 import com.openschedule.core.ui.SectionTitle
@@ -264,6 +266,31 @@ fun TimetableSettingsScreen(
                     val cellHeight = settings.cellHeight
                         .coerceIn(AppSettings.MIN_CELL_HEIGHT, AppSettings.MAX_CELL_HEIGHT)
                     var sliderValue by remember(cellHeight) { mutableFloatStateOf(cellHeight.toFloat()) }
+                    val storedTextScale = settings.courseTextScale.coerceIn(
+                        AppSettings.MIN_COURSE_TEXT_SCALE,
+                        AppSettings.MAX_COURSE_TEXT_SCALE,
+                    )
+                    var textScaleValue by remember(storedTextScale) {
+                        mutableFloatStateOf(storedTextScale)
+                    }
+                    val cornerVal = settings.courseCornerRadius.coerceIn(
+                        AppSettings.MIN_COURSE_CORNER_RADIUS,
+                        AppSettings.MAX_COURSE_CORNER_RADIUS,
+                    )
+                    var cornerSlider by remember(cornerVal) { mutableFloatStateOf(cornerVal.toFloat()) }
+                    val opacityVal = settings.courseOpacity.coerceIn(AppSettings.MIN_COURSE_OPACITY, 1f)
+                    var opacitySlider by remember(opacityVal) { mutableFloatStateOf(opacityVal) }
+
+                    CourseCardPreview(
+                        cellHeight = sliderValue,
+                        textScale = textScaleValue,
+                        cornerRadius = cornerSlider,
+                        opacity = opacitySlider,
+                        showWeekend = settings.showWeekend,
+                        settings = settings,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                     Column(modifier = Modifier.padding(vertical = 10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("格子高度", style = MaterialTheme.typography.bodyLarge)
@@ -284,13 +311,6 @@ fun TimetableSettingsScreen(
                         )
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    val storedTextScale = settings.courseTextScale.coerceIn(
-                        AppSettings.MIN_COURSE_TEXT_SCALE,
-                        AppSettings.MAX_COURSE_TEXT_SCALE,
-                    )
-                    var textScaleValue by remember(storedTextScale) {
-                        mutableFloatStateOf(storedTextScale)
-                    }
                     Column(modifier = Modifier.padding(vertical = 10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("课程字号", style = MaterialTheme.typography.bodyLarge)
@@ -309,10 +329,104 @@ fun TimetableSettingsScreen(
                             },
                             valueRange = AppSettings.MIN_COURSE_TEXT_SCALE..AppSettings.MAX_COURSE_TEXT_SCALE,
                         )
-                        CourseCardPreview(
-                            cellHeight = sliderValue,
-                            textScale = textScaleValue,
-                            showWeekend = settings.showWeekend,
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                        Text("卡片风格", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                AppSettings.CARD_STYLE_GLASS to "液态玻璃",
+                                AppSettings.CARD_STYLE_SOLID to "实色",
+                                AppSettings.CARD_STYLE_OUTLINE to "轻描边",
+                            ).forEach { (styleKey, label) ->
+                                FilterChip(
+                                    selected = settings.courseCardStyle == styleKey,
+                                    onClick = { viewModel.updateSettings { it.copy(courseCardStyle = styleKey) } },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("卡片圆角", style = MaterialTheme.typography.bodyLarge)
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "${cornerSlider.roundToInt()} dp",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Slider(
+                            value = cornerSlider,
+                            onValueChange = { cornerSlider = it },
+                            onValueChangeFinished = {
+                                viewModel.updateSettings { it.copy(courseCornerRadius = cornerSlider.roundToInt()) }
+                            },
+                            valueRange = AppSettings.MIN_COURSE_CORNER_RADIUS.toFloat()..AppSettings.MAX_COURSE_CORNER_RADIUS.toFloat(),
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("卡片透明度", style = MaterialTheme.typography.bodyLarge)
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "${(opacitySlider * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Slider(
+                            value = opacitySlider,
+                            onValueChange = { opacitySlider = it },
+                            onValueChangeFinished = {
+                                viewModel.updateSettings { it.copy(courseOpacity = opacitySlider) }
+                            },
+                            valueRange = AppSettings.MIN_COURSE_OPACITY..1f,
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsRow(title = "显示网格线") {
+                        Switch(
+                            checked = settings.showGridLines,
+                            onCheckedChange = { checked ->
+                                viewModel.updateSettings { it.copy(showGridLines = checked) }
+                            },
+                        )
+                    }
+                    SettingsRow(title = "显示节次时间") {
+                        Switch(
+                            checked = settings.showPeriodTime,
+                            onCheckedChange = { checked ->
+                                viewModel.updateSettings { it.copy(showPeriodTime = checked) }
+                            },
+                        )
+                    }
+                    SettingsRow(title = "显示非本周课程") {
+                        Switch(
+                            checked = settings.showNonCurrentWeekCourses,
+                            onCheckedChange = { checked ->
+                                viewModel.updateSettings { it.copy(showNonCurrentWeekCourses = checked) }
+                            },
+                        )
+                    }
+                    SettingsRow(title = "显示教师姓名") {
+                        Switch(
+                            checked = settings.showCourseTeacher,
+                            onCheckedChange = { checked ->
+                                viewModel.updateSettings { it.copy(showCourseTeacher = checked) }
+                            },
+                        )
+                    }
+                    SettingsRow(title = "显示上课地点") {
+                        Switch(
+                            checked = settings.showCourseLocation,
+                            onCheckedChange = { checked ->
+                                viewModel.updateSettings { it.copy(showCourseLocation = checked) }
+                            },
                         )
                     }
                 }
@@ -490,55 +604,127 @@ fun TimetableSettingsScreen(
 private fun CourseCardPreview(
     cellHeight: Float,
     textScale: Float,
+    cornerRadius: Float,
+    opacity: Float,
     showWeekend: Boolean,
+    settings: AppSettings,
 ) {
-    val palette = LocalCourseColors.current.first()
+    val corner = cornerRadius
+        .coerceIn(AppSettings.MIN_COURSE_CORNER_RADIUS.toFloat(), AppSettings.MAX_COURSE_CORNER_RADIUS.toFloat())
+        .dp
+    val safeOpacity = opacity.coerceIn(AppSettings.MIN_COURSE_OPACITY, 1f)
+    val rowH = cellHeight.dp
+    val lineColor = MaterialTheme.colorScheme.outlineVariant
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp),
+            .padding(vertical = 12.dp),
     ) {
         val days = if (showWeekend) 7 else 5
-        val dayWidth = ((maxWidth - 56.dp) / days).coerceAtLeast(36.dp)
+        val dayWidth = ((maxWidth + 32.dp - 56.dp) / days).coerceAtLeast(36.dp)
         Column {
             Text(
-                text = "预览 · 约 ${dayWidth.value.roundToInt()}dp 一列 · 两节",
+                text = "实时预览（与课表网格 1:1 同步 · 单列 ${dayWidth.value.roundToInt()}dp · 两节）",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Surface(
-                color = palette.container,
-                contentColor = palette.onContainer,
-                shape = RoundedCornerShape(8.dp),
+            Spacer(Modifier.height(8.dp))
+            Row(
                 modifier = Modifier
-                    .padding(top = 4.dp)
-                    .width(dayWidth - 4.dp)
-                    .height((cellHeight * 2 - 4).coerceAtLeast(80f).dp),
+                    .fillMaxWidth()
+                    .height(rowH * 2),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp)) {
-                    Text(
-                        text = "智能媒体数据处理",
-                        fontSize = (11f * textScale).sp,
-                        lineHeight = (12.5f * textScale).sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
+                Column(modifier = Modifier.width(56.dp)) {
+                    listOf("1" to ("08:00" to "08:45"), "2" to ("08:55" to "09:40")).forEach { (idx, times) ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(rowH)
+                                .padding(horizontal = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = idx,
+                                style = MaterialTheme.typography.labelSmall,
+                                lineHeight = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (settings.showPeriodTime) {
+                                Text(
+                                    text = times.first,
+                                    fontSize = 8.sp,
+                                    lineHeight = 9.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = times.second,
+                                    fontSize = 8.sp,
+                                    lineHeight = 9.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.width(dayWidth).height(rowH * 2)) {
+                    if (settings.showGridLines) {
+                        HorizontalDivider(
+                            color = lineColor,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                    TimetableCourseCard(
+                        name = "智能媒体数据处理",
+                        teacher = "高俊祥",
+                        location = "三教A403",
+                        colorIndex = 0,
+                        customColor = null,
+                        periodSpan = 2,
+                        cardStyle = settings.courseCardStyle,
+                        textScale = textScale,
+                        cornerDp = corner,
+                        cardOpacity = safeOpacity,
+                        showTeacher = settings.showCourseTeacher,
+                        showLocation = settings.showCourseLocation,
+                        isCurrentWeek = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(rowH * 2 - 4.dp)
+                            .padding(horizontal = 2.dp, vertical = 2.dp),
                     )
-                    Text(
-                        text = "高俊祥",
-                        fontSize = (8.5f * textScale).sp,
-                        lineHeight = (9.5f * textScale).sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                    Text(
-                        text = "三教A403",
-                        fontSize = (8.5f * textScale).sp,
-                        lineHeight = (9.5f * textScale).sp,
-                        fontStyle = FontStyle.Italic,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                }
+
+                if (settings.showNonCurrentWeekCourses) {
+                    Box(modifier = Modifier.width(dayWidth).height(rowH * 2)) {
+                        if (settings.showGridLines) {
+                            HorizontalDivider(
+                                color = lineColor,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
+                        TimetableCourseCard(
+                            name = "大学物理实验",
+                            teacher = "李明",
+                            location = "理学楼B201",
+                            colorIndex = 3,
+                            customColor = null,
+                            periodSpan = 2,
+                            cardStyle = settings.courseCardStyle,
+                            textScale = textScale,
+                            cornerDp = corner,
+                            cardOpacity = safeOpacity,
+                            showTeacher = settings.showCourseTeacher,
+                            showLocation = settings.showCourseLocation,
+                            isCurrentWeek = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(rowH * 2 - 4.dp)
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                        )
+                    }
                 }
             }
         }

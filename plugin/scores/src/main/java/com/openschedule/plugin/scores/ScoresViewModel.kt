@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.openschedule.core.data.AppLog
+import com.openschedule.core.data.CampusAccountStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +42,7 @@ internal class ScoreStore(context: Context) {
 
 internal class ScoresViewModel(
     private val store: ScoreStore,
+    private val campusAccountStore: CampusAccountStore? = null,
 ) : ViewModel() {
 
     private val _courses = MutableStateFlow(store.load())
@@ -144,18 +146,66 @@ internal class ScoresViewModel(
         _message.value = null
     }
 
+    fun syncFromCampusAccount(onNeedLogin: () -> Unit) {
+        val accountStore = campusAccountStore
+        if (accountStore == null || !accountStore.current.isConfigured) {
+            _message.value = "请先在「设置」登录华农统一账号"
+            onNeedLogin()
+            return
+        }
+        if (_gradeImporting.value) return
+        _gradeImporting.value = true
+        _gradeError.value = null
+        viewModelScope.launch {
+            val res = accountStore.fetchScoresFromLion()
+            res.fold(
+                onSuccess = { items ->
+                    val parsedCourses = mutableListOf<GpaCourse>()
+                    var skippedLevel = 0
+                    items.forEach { item ->
+                        val sc = item.score
+                        if (sc != null && item.credit > 0.0) {
+                            parsedCourses += GpaCourse(
+                                id = UUID.randomUUID().toString(),
+                                name = item.name,
+                                credit = item.credit,
+                                score = sc,
+                                term = item.term,
+                                countsInGpa = true,
+                            )
+                        } else if (item.rawScore.isNotBlank()) {
+                            skippedLevel++
+                        }
+                    }
+                    if (parsedCourses.isEmpty()) {
+                        _message.value = if (items.isEmpty()) "未获取到成绩记录" else "未识别到百分制学分课程（${items.size} 条）"
+                    } else {
+                        _pendingGrades.value = ParsedGrades(parsedCourses, skippedLevel)
+                    }
+                },
+                onFailure = { err ->
+                    AppLog.w("Grades", "统一账号同步成绩失败: ${err.message}")
+                    _message.value = err.message ?: "成绩同步失败"
+                },
+            )
+            _gradeImporting.value = false
+        }
+    }
+
     private fun GpaCourse.identity(): String =
         "${name.trim()}|$credit|$score|${term.trim()}"
 }
 
 @Composable
-internal fun rememberScoresViewModel(): ScoresViewModel {
+internal fun rememberScoresViewModel(
+    campusAccountStore: CampusAccountStore? = null,
+): ScoresViewModel {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val factory = remember(context) {
+    val factory = remember(context, campusAccountStore) {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return ScoresViewModel(ScoreStore(context)) as T
+                return ScoresViewModel(ScoreStore(context), campusAccountStore) as T
             }
         }
     }
