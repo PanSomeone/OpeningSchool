@@ -235,7 +235,7 @@ fun OnboardingScreen(
                                     .height(50.dp),
                                 shape = RoundedCornerShape(16.dp),
                             ) {
-                                Text("开始快速设置", fontWeight = FontWeight.SemiBold)
+                                Text("开始设置", fontWeight = FontWeight.SemiBold)
                             }
                             TextButton(
                                 onClick = onFinish,
@@ -243,7 +243,7 @@ fun OnboardingScreen(
                                     .fillMaxWidth()
                                     .padding(top = 4.dp),
                             ) {
-                                Text("先跳过，直接进入主页")
+                                Text("直接进入")
                             }
                         }
 
@@ -268,7 +268,7 @@ fun OnboardingScreen(
                                     shape = RoundedCornerShape(16.dp),
                                 ) {
                                     Text(
-                                        text = if (loggedIn) "下一步：挑选插件" else "暂不登录，下一步",
+                                        text = if (loggedIn) "下一步" else "跳过此步",
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
@@ -276,8 +276,6 @@ fun OnboardingScreen(
                         }
 
                         else -> {
-                            val moduleIds = marketPlugins.filter { it.isModule }.map { it.id }.toSet()
-                            val installedCount = installedIds.count { it in moduleIds }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -297,7 +295,7 @@ fun OnboardingScreen(
                                     shape = RoundedCornerShape(16.dp),
                                 ) {
                                     Text(
-                                        text = if (installedCount > 0) "完成并进入主页" else "稍后再装，进入主页",
+                                        text = "进入主页",
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
@@ -335,12 +333,12 @@ private fun WelcomeFeaturesStep() {
         }
 
         Text(
-            text = "欢迎使用 开源大学",
+            text = "开源大学",
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
         )
         Text(
-            text = "轻量、模块化、原生的校园生活助手。你可以先了解这里能做什么，再按需完成账号登录与插件下载，所有步骤均可随时跳过。",
+            text = "常用校园功能集中在这一处，可按需开启。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -349,23 +347,23 @@ private fun WelcomeFeaturesStep() {
 
         FeatureIntroCard(
             icon = Icons.Filled.CalendarMonth,
-            title = "智能课表与桌面小组件",
-            summary = "支持华农统一账号一键直连导入课表，默认完整保留 20 周（含考试周）；提供日/周视图自定义样式及多种尺寸手机桌面小组件。",
+            title = "课表",
+            summary = "导入 20 周课表，附带多种桌面小组件。",
         )
         FeatureIntroCard(
             icon = Icons.Filled.Extension,
-            title = "云端模块化校园插件",
-            summary = "按需下载安装实时校巴简洁地图、充电桩空位与关注、宿舍电费/网费、成绩绩点、考试安排、空教室、健康云校园跑、校历与场馆预约等。",
+            title = "校园插件",
+            summary = "校巴地图、充电桩、电费、成绩、考试、校历等按需下载。",
         )
         FeatureIntroCard(
             icon = Icons.Filled.DashboardCustomize,
-            title = "自由排版主页与个性外观",
-            summary = "主页卡片支持跟手拖拽与碰撞顺延排版，并提供卡片网格、桌面图标、圆盘菜单、精简列表等多种主页样式与自定义壁纸。",
+            title = "主页",
+            summary = "卡片自由拖拽，支持多种主页样式与壁纸。",
         )
         FeatureIntroCard(
             icon = Icons.Filled.VerifiedUser,
-            title = "一次登录，多模块自动同步",
-            summary = "登录后课表、成绩、考试、电费与校园跑共享统一认证，无需重复输入密码；不登录也可正常使用实时校巴、充电桩、天气与本地课表。",
+            title = "统一账号",
+            summary = "登录一次，课表、成绩、电费等直接同步。",
         )
 
         Spacer(Modifier.height(8.dp))
@@ -466,12 +464,12 @@ private fun LoginGuideStep(
         }
 
         Text(
-            text = "登录校园统一账号",
+            text = "登录校园账号",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
         )
         Text(
-            text = "一次登录即可解锁一键导入 20 周课表、成绩绩点、个人考试、宿舍电费与校园跑数据。此步骤完全可选，也可以跳过并在之后前往「设置」登录。",
+            text = "用于同步课表、成绩、考试、电费和校园跑，可跳过。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -499,7 +497,7 @@ private fun LoginGuideStep(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "已登录校园账号",
+                                text = "已登录",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -514,16 +512,11 @@ private fun LoginGuideStep(
                             )
                         }
                     }
-                    Text(
-                        text = "进入主页后，可在「课表 → 导入」里直接一键拉取本学期 20 周课表。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     TextButton(
                         onClick = { showSwitchForm = true },
                         modifier = Modifier.align(Alignment.End),
                     ) {
-                        Text("更换其他账号")
+                        Text("切换账号")
                     }
                 }
             }
@@ -545,7 +538,6 @@ private fun LoginGuideStep(
                             errorMsg = null
                         },
                         label = { Text("学号") },
-                        placeholder = { Text("例如 2024xxxxxxxxx") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
@@ -556,7 +548,7 @@ private fun LoginGuideStep(
                             password = it
                             errorMsg = null
                         },
-                        label = { Text("统一身份认证密码") },
+                        label = { Text("密码") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
@@ -663,10 +655,10 @@ private fun LoginGuideStep(
                                 color = MaterialTheme.colorScheme.onPrimary,
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("正在验证...")
+                            Text("验证中...")
                         } else {
                             Text(
-                                text = if (mfaSessionId != null) "提交验证并登录" else "立即登录",
+                                text = if (mfaSessionId != null) "验证并登录" else "登录",
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -674,13 +666,6 @@ private fun LoginGuideStep(
                 }
             }
         }
-
-        Text(
-            text = "隐私说明：账号与登录凭证仅加密/本地保存在你的设备中，用于直连学校官方接口，不会上传至第三方服务器。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
     }
 }
 
@@ -721,12 +706,12 @@ private fun PluginsGuideStep(
         }
 
         Text(
-            text = "挑选你的校园插件",
+            text = "安装插件",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
         )
         Text(
-            text = "所有校园工具均以轻量云端插件形式按需安装。你可以现在挑选安装或一键全装，也可以跳过并在之后随时前往「插件」页管理。",
+            text = "按需下载，之后也可在「插件」页增删。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -738,7 +723,7 @@ private fun PluginsGuideStep(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "已安装 $installedCount / ${plugins.size} 个插件",
+                    text = "已安装 $installedCount / ${plugins.size}",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
@@ -748,7 +733,7 @@ private fun PluginsGuideStep(
                         onClick = { onInstallAll(uninstalledIds) },
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text("一键安装全部 (${uninstalledIds.size})")
+                        Text("全部安装 (${uninstalledIds.size})")
                     }
                 }
             }
@@ -769,7 +754,7 @@ private fun PluginsGuideStep(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("正在获取云端插件列表...", style = MaterialTheme.typography.bodyMedium)
+                        Text("加载插件列表...", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -789,15 +774,10 @@ private fun PluginsGuideStep(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error,
                         )
-                        Text(
-                            text = "你可以重试刷新，或者先点击下方进入主页，稍后联网再在「插件」页下载。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                         FilledTonalButton(onClick = onRefresh) {
                             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("重新加载")
+                            Text("重试")
                         }
                     }
                 }
@@ -869,7 +849,7 @@ private fun OnboardingPluginCard(
                         text = plugin.description,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
