@@ -246,8 +246,12 @@ class HealthCloudPlugin : HostPlugin {
 
     private fun buildFitnessScreen(context: Context): View {
         val root = LiquidGlass.pageRoot(context)
-        val years = listOf("最新年度", "2026", "2025", "2024")
-        var selectedYearIdx = 0
+        val initialParsed = HzauParsers.parseHealthTest(cachedTables(KEY_CACHE_TEST_SCORES))
+        val curCalYear = java.time.LocalDate.now().year
+        var availableYears = initialParsed.availableYears.ifEmpty {
+            listOf(curCalYear.toString(), (curCalYear - 1).toString(), (curCalYear - 2).toString())
+        }
+        var selectedYearLabel = "最新年度"
         var statusMsg = ""
         var autoTriggered = false
         var isLoading = false
@@ -255,8 +259,10 @@ class HealthCloudPlugin : HostPlugin {
         var activeYearArg = ""
         val holder = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
-        fun yearArgFor(idx: Int): String =
-            if (idx == 0) "" else "${years[idx].toInt() - 1}-${years[idx]}_1"
+        fun yearChoices(): List<String> = listOf("最新年度") + availableYears
+
+        fun yearArgFor(label: String): String =
+            if (label == "最新年度") "" else HzauParsers.fitnessYearParam(label)
 
         fun cacheKeyFor(yearArg: String): String =
             if (yearArg.isBlank()) KEY_CACHE_TEST_SCORES else "${KEY_CACHE_TEST_SCORES}_$yearArg"
@@ -269,7 +275,7 @@ class HealthCloudPlugin : HostPlugin {
                 LiquidGlass.openSettingsLogin(context, host)
                 return
             }
-            val yearArg = yearArgFor(selectedYearIdx)
+            val yearArg = yearArgFor(selectedYearLabel)
             if (isLoading && yearArg == activeYearArg && !force) return
             val mySeq = ++activeSeq
             activeYearArg = yearArg
@@ -284,8 +290,19 @@ class HealthCloudPlugin : HostPlugin {
                     if (mySeq != activeSeq) return@runAsync
                     isLoading = false
                     val parsed = HzauParsers.parseHealthTest(tables)
+                    if (parsed.availableYears.isNotEmpty()) {
+                        availableYears = parsed.availableYears
+                        if (selectedYearLabel != "最新年度" && selectedYearLabel !in availableYears) {
+                            selectedYearLabel = "最新年度"
+                        }
+                    }
                     if (parsed.totalScore.isNotBlank() || parsed.items.isNotEmpty()) {
                         saveTables(cacheKeyFor(yearArg), tables)
+                        // 同步写入实际测试年度对应的缓存键，确保「最新年度」与具体年份卡片完全一致
+                        val actualArg = HzauParsers.fitnessYearParam(parsed.year)
+                        if (actualArg.isNotBlank() && actualArg != yearArg) {
+                            saveTables(cacheKeyFor(actualArg), tables)
+                        }
                         statusMsg = ""
                     } else {
                         statusMsg = "该年度暂无体测成绩"
@@ -308,7 +325,9 @@ class HealthCloudPlugin : HostPlugin {
                 holder.addView(LiquidGlass.accountMissingCard(context, accentBlue, host))
             }
 
-            val curYearArg = yearArgFor(selectedYearIdx)
+            val choices = yearChoices()
+            val selectedYearIdx = choices.indexOf(selectedYearLabel).coerceAtLeast(0)
+            val curYearArg = yearArgFor(choices[selectedYearIdx])
             val cachedForYear = cachedTables(cacheKeyFor(curYearArg))
                 .ifEmpty { if (curYearArg.isBlank()) cachedTables(KEY_CACHE_TEST_SCORES) else emptyList() }
             val summary = HzauParsers.parseHealthTest(cachedForYear)
@@ -347,9 +366,10 @@ class HealthCloudPlugin : HostPlugin {
             }
             topCard.addView(LiquidGlass.spacer(context, 10))
             topCard.addView(
-                LiquidGlass.chipRow(context, years, selectedYearIdx, accentBlue) { idx ->
-                    if (selectedYearIdx != idx) {
-                        selectedYearIdx = idx
+                LiquidGlass.chipRow(context, choices, selectedYearIdx, accentBlue) { idx ->
+                    val nextLabel = choices.getOrElse(idx) { "最新年度" }
+                    if (selectedYearLabel != nextLabel) {
+                        selectedYearLabel = nextLabel
                         fetchTest(force = true)
                     } else if (!isLoading) {
                         fetchTest(force = false)
@@ -526,7 +546,7 @@ class HealthCloudPlugin : HostPlugin {
     companion object {
         private const val KEY_CACHE_SOUTHLAKE = "cache_southlake"
         private const val KEY_CACHE_LAKE_RUN = "cache_lake_run"
-        private const val KEY_CACHE_TEST_SCORES = "cache_test_scores"
+        private const val KEY_CACHE_TEST_SCORES = "cache_test_scores_v2"
         private const val KEY_CACHE_PE_SCORES = "cache_pe_scores"
         private const val KEY_CACHE_TEST_ORDERS = "cache_test_orders"
     }

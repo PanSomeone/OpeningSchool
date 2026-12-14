@@ -99,31 +99,45 @@ private class ClientHeaderInterceptor : Interceptor {
         var response = chain.proceed(
             buildWith(USER_AGENT, ApiConstants.APP_VERSION_CODE, primaryType),
         )
+        // 用每次响应的 Date 头校准服务器时钟，保证 3.1.10+ 登录签名 30 秒时间桶准确
+        HotWaterServerClock.syncFromDateHeader(response.header("Date"))
         if (endpoint.startsWith("captcha")) return response
 
         if (isVersionOrScopeRefusal(response)) {
+            val isAuthEndpoint = endpoint == ApiConstants.PATH_LOGIN || endpoint == ApiConstants.PATH_SMS_CODE
             val altType = if (primaryType == ApiConstants.APPLICATION_TYPE_ACCOUNT) {
                 ApiConstants.APPLICATION_TYPE_DEVICE
             } else {
                 ApiConstants.APPLICATION_TYPE_ACCOUNT
             }
-            // 先保持同一 ApplicationType 尝试更高版本号，避免登录接口跨作用域导致验证码不匹配
-            val fallbacks = listOf(
-                Triple(
-                    ApiConstants.FALLBACK_USER_AGENT,
-                    ApiConstants.FALLBACK_VERSION_CODE,
-                    primaryType,
-                ),
-                Triple(USER_AGENT, ApiConstants.APP_VERSION_CODE, altType),
-                Triple(
-                    ApiConstants.FALLBACK_USER_AGENT,
-                    ApiConstants.FALLBACK_VERSION_CODE,
-                    altType,
-                ),
-            )
+            // 认证接口严禁跨 ApplicationType 切换，避免短信码作用域错配
+            val fallbacks = if (isAuthEndpoint) {
+                listOf(
+                    Triple(
+                        ApiConstants.FALLBACK_USER_AGENT,
+                        ApiConstants.FALLBACK_VERSION_CODE,
+                        primaryType,
+                    ),
+                )
+            } else {
+                listOf(
+                    Triple(
+                        ApiConstants.FALLBACK_USER_AGENT,
+                        ApiConstants.FALLBACK_VERSION_CODE,
+                        primaryType,
+                    ),
+                    Triple(USER_AGENT, ApiConstants.APP_VERSION_CODE, altType),
+                    Triple(
+                        ApiConstants.FALLBACK_USER_AGENT,
+                        ApiConstants.FALLBACK_VERSION_CODE,
+                        altType,
+                    ),
+                )
+            }
             for ((ua, ver, appType) in fallbacks) {
                 response.close()
                 response = chain.proceed(buildWith(ua, ver, appType))
+                HotWaterServerClock.syncFromDateHeader(response.header("Date"))
                 if (!isVersionOrScopeRefusal(response)) break
             }
         }
@@ -145,6 +159,18 @@ private class ClientHeaderInterceptor : Interceptor {
 private class AuthInterceptor(private val tokenProvider: () -> String?) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
+        val endpoint = request.url.encodedPath
+            .substringAfter("/api/v1/", request.url.encodedPath)
+            .trimStart('/')
+        // 登录、发短信、取图形验证码接口不得携带 Authorization（带旧 token 会进入换绑分支）
+        if (endpoint.startsWith("captcha") ||
+            endpoint == ApiConstants.PATH_SMS_CODE ||
+            endpoint == ApiConstants.PATH_LOGIN
+        ) {
+            return chain.proceed(
+                request.newBuilder().removeHeader(HEADER_AUTHORIZATION).build(),
+            )
+        }
         if (request.header(HEADER_AUTHORIZATION) != null) return chain.proceed(request)
         val token = tokenProvider()?.takeIf { it.isNotBlank() } ?: return chain.proceed(request)
         return chain.proceed(
@@ -165,7 +191,10 @@ internal interface HotWaterApi {
     suspend fun sendSmsCode(@Body body: SmsCodeRequest): RetrofitResponse<Envelope<JsonElement>>
 
     @POST(ApiConstants.PATH_LOGIN)
-    suspend fun login(@Body body: LoginRequest): RetrofitResponse<Envelope<LoginData>>
+    suspend fun login(
+        @Query("sign") sign: String,
+        @Body body: LoginRequest,
+    ): RetrofitResponse<Envelope<LoginData>>
 
     @GET(ApiConstants.PATH_MASTER)
     suspend fun master(): RetrofitResponse<Envelope<MasterData>>
@@ -219,7 +248,14 @@ internal class HotWaterGateway(session: HotWaterSession) {
 
     suspend fun sendSmsCode(body: SmsCodeRequest) = api.sendSmsCode(body)
 
-    suspend fun login(body: LoginRequest) = api.login(body)
+    suspend fun login(body: LoginRequest, nowMs: Long = HotWaterServerClock.nowMs): RetrofitResponse<Envelope<LoginData>> {
+        val sign = HotWaterLoginSigner.sign(
+            phone = body.phone,
+            smsCode = body.smsCode,
+            nowMs = nowMs,
+        )
+        return api.login(sign = sign, body = body)
+    }
 
     suspend fun master() = api.master()
 

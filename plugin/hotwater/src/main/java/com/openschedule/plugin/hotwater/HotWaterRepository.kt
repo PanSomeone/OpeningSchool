@@ -57,22 +57,43 @@ internal class HotWaterRepository(
 
     suspend fun login(phone: String, smsCode: String): Outcome<Account> =
         withContext(ioDispatcher) {
+            val cleanPhone = phone.trim()
+            val cleanCode = smsCode.trim()
             val body = LoginRequest(
-                smsCode = smsCode,
-                phone = phone,
-                clientId = session.clientId,
+                smsCode = cleanCode,
+                phone = cleanPhone,
             )
-            val token = runCatching { map(gateway.login(body)) }
+            val wasSynced = HotWaterServerClock.isSynced
+            val firstTimeMs = HotWaterServerClock.nowMs
+            var outcome = runCatching { map(gateway.login(body, firstTimeMs)) }
                 .getOrElse(::mapThrown)
-                .let { outcome ->
-                    when (outcome) {
-                        is Outcome.Success -> outcome.value.al?.token.orEmpty()
-                        is Outcome.Failure -> {
-                            AppLog.w("HotWater", "短信登录失败: ${outcome.error}")
-                            return@withContext outcome
-                        }
-                    }
+
+            // 若首次请求刚好跨 30s 时间桶或刚从响应 Date 头完成时钟校准，则用最新服务器时间重试一次
+            if (outcome is Outcome.Failure) {
+                val err = outcome.error
+                val msg = (err as? AppError.Server)?.message.orEmpty()
+                val bucketChanged = HotWaterLoginSigner.windowValue(HotWaterServerClock.nowMs) !=
+                    HotWaterLoginSigner.windowValue(firstTimeMs)
+                val shouldRetrySign = err is AppError.Server && (
+                    msg.contains("签") ||
+                        msg.contains("sign", ignoreCase = true) ||
+                        (!wasSynced && HotWaterServerClock.isSynced) ||
+                        bucketChanged
+                    )
+                if (shouldRetrySign) {
+                    AppLog.w("HotWater", "短信登录签名时间窗偏移，使用校准时钟重试一次: $err")
+                    outcome = runCatching { map(gateway.login(body, HotWaterServerClock.nowMs)) }
+                        .getOrElse(::mapThrown)
                 }
+            }
+
+            val token = when (val res = outcome) {
+                is Outcome.Success -> res.value.al?.token.orEmpty()
+                is Outcome.Failure -> {
+                    AppLog.w("HotWater", "短信登录失败(clockSynced=${HotWaterServerClock.isSynced}): ${res.error}")
+                    return@withContext res
+                }
+            }
             if (token.isBlank()) {
                 return@withContext Outcome.Failure(
                     AppError.Unexpected("登录成功但服务器没有返回 token"),

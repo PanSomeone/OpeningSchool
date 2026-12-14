@@ -68,13 +68,49 @@ class HotWaterErrorMappingTest {
             ApiConstants.applicationTypeFor(ApiConstants.PATH_LOGIN),
         )
         assertEquals(
-            ApiConstants.APPLICATION_TYPE_ACCOUNT,
+            ApiConstants.APPLICATION_TYPE_DEVICE,
             ApiConstants.applicationTypeFor(ApiConstants.PATH_DEVICE_START),
         )
         assertEquals(
-            ApiConstants.APPLICATION_TYPE_ACCOUNT,
+            ApiConstants.APPLICATION_TYPE_DEVICE,
             ApiConstants.applicationTypeFor(ApiConstants.PATH_DEVICE_END),
         )
+        assertEquals("3.1.11", ApiConstants.APP_VERSION_CODE)
+    }
+
+    @Test
+    fun loginSignerMatchesOfficial3110Vector() {
+        assertEquals(1793849880L, HotWaterLoginSigner.windowValue(1793849886000L))
+        assertEquals(1793849880L, HotWaterLoginSigner.windowValue(1793849880000L))
+        assertEquals(1793849850L, HotWaterLoginSigner.windowValue(1793849879999L))
+        assertEquals("acclogin", HotWaterLoginSigner.pathToken())
+        assertEquals(
+            "1e8502705cab835610587ecddbf5600e",
+            HotWaterLoginSigner.sign(
+                phone = "13800138000",
+                smsCode = "123456",
+                nowMs = 1793849886000L,
+            ),
+        )
+    }
+
+    @Test
+    fun loginRequestSerializesExact3110BodyOrderWithoutExtraFields() {
+        val encoded = hotWaterJson.encodeToString(
+            LoginRequest.serializer(),
+            LoginRequest(smsCode = "123456", phone = "13800138000"),
+        )
+        assertEquals("""{"authCode":"123456","un":"13800138000"}""", encoded)
+    }
+
+    @Test
+    fun serverClockParsesRfc1123DateHeader() {
+        HotWaterServerClock.resetForTest()
+        val parsed = HotWaterServerClock.parseHttpDateMs("Mon, 14 Dec 2026 08:16:46 GMT")
+        assertEquals(1797236206000L, parsed)
+        assertTrue(HotWaterServerClock.syncFromDateHeader("Mon, 14 Dec 2026 08:16:46 GMT", localNowMs = 1797236100000L))
+        assertTrue(HotWaterServerClock.isSynced)
+        HotWaterServerClock.resetForTest()
     }
 
     @Test

@@ -17,30 +17,29 @@ internal object ApiConstants {
     const val DEFAULT_BASE_URL = "https://i.ilife798.com/api/v1/"
 
     const val APP_VERSION_NAME = "3.1.11"
-    const val APP_VERSION_CODE = "31011"
+    const val APP_VERSION_CODE = "3.1.11"
     const val USER_AGENT = "Android_ilife798_$APP_VERSION_NAME"
 
     const val FALLBACK_VERSION_NAME = "3.2.0"
-    const val FALLBACK_VERSION_CODE = "32000"
+    const val FALLBACK_VERSION_CODE = "3.2.0"
     const val FALLBACK_USER_AGENT = "Android_ilife798_$FALLBACK_VERSION_NAME"
 
     const val HEADER_AUTHORIZATION = "Authorization"
     const val HEADER_APPLICATION_TYPE = "ApplicationType"
-    const val HEADER_VERSION_CODE = "VersionCode"
+    const val HEADER_VERSION_CODE = "versioncode"
 
     const val APPLICATION_TYPE_DEVICE = "1,1"
 
     /**
-     * Opening and closing moved to the account scope in 2026-10; the device
-     * scope answers the version-gate refusal on those two paths.
+     * Account-service scope fallback for legacy device control responses.
      */
     const val APPLICATION_TYPE_ACCOUNT = "1,5"
 
     fun applicationTypeFor(path: String): String = when (path) {
-        // 验证码、发短信与登录必须处于同一 ApplicationType 作用域（1,1），
-        // 否则服务端按不同应用类型查不到刚下发的短信验证码，会误报「短信验证码错误」。
+        // 3.1.10+ 协议统一走 Android App 作用域（1,1）+ versioncode=3.1.11；
+        // 仅在 dev/start 或 dev/end 遇服务端拒绝时由拦截器自动尝试 1,5 兜底。
         PATH_CAPTCHA, PATH_SMS_CODE, PATH_LOGIN -> APPLICATION_TYPE_DEVICE
-        PATH_DEVICE_START, PATH_DEVICE_END -> APPLICATION_TYPE_ACCOUNT
+        PATH_DEVICE_START, PATH_DEVICE_END -> APPLICATION_TYPE_DEVICE
         else -> APPLICATION_TYPE_DEVICE
     }
 
@@ -177,12 +176,14 @@ internal data class SmsCodeRequest(
     @SerialName("s") val captchaKey: String,
 )
 
+/**
+ * 3.1.10+ 官方登录请求体只发送 `{authCode, un}`（`authCode` 在前，不传 `openCode`/`cid`），
+ * 以匹配服务端按原始请求体校验 `?sign=` 签名。
+ */
 @Serializable
 internal data class LoginRequest(
-    @SerialName("openCode") val openCode: String = "",
     @SerialName("authCode") val smsCode: String,
     @SerialName("un") val phone: String,
-    @SerialName("cid") val clientId: String,
 )
 
 internal enum class DeviceKind(val dtype: Int, val label: String) {

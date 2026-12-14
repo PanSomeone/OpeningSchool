@@ -783,6 +783,7 @@ object HzauParsers {
         val weight: String = "",
         val updatedAt: String = "",
         val items: List<HealthTestItem> = emptyList(),
+        val availableYears: List<String> = emptyList(),
     )
 
     data class PeCourseScore(
@@ -840,9 +841,20 @@ object HzauParsers {
         return if (num % 1.0 == 0.0) num.toInt().toString() else "%.1f".format(num)
     }
 
+    /**
+     * 华农健康云（tygl.hzau.edu.cn）体测年度查询参数：
+     * 实测页面链接为 `2026年 -> 2026-2027_1`、`2025年 -> 2025-2026_1`、`2024年 -> 2024-2025_1`。
+     */
+    fun fitnessYearParam(yearLabel: String): String {
+        val y = yearLabel.filter { it.isDigit() }.toIntOrNull() ?: return ""
+        return "$y-${y + 1}_1"
+    }
+
     fun parseHealthTest(tables: List<List<List<String>>>): HealthTestSummary {
         val kv = linkedMapOf<String, String>()
         val items = mutableListOf<HealthTestItem>()
+        val yearChips = linkedSetOf<String>()
+        val yearCellRe = Regex("^(\\d{4})年$")
         tables.forEach { tbl ->
             if (tbl.isEmpty()) return@forEach
             val header = tbl[0]
@@ -862,6 +874,9 @@ object HzauParsers {
                 }
             } else {
                 tbl.forEach { row ->
+                    row.forEach { cell ->
+                        yearCellRe.matchEntire(cell.trim())?.groupValues?.getOrNull(1)?.let { yearChips += it }
+                    }
                     var i = 0
                     while (i + 1 < row.size) {
                         val k = row[i].trim()
@@ -872,14 +887,20 @@ object HzauParsers {
                 }
             }
         }
+        val parsedYear = kv["测试年度"].orEmpty().trim()
+        if (parsedYear.length == 4 && parsedYear.all { it.isDigit() }) {
+            yearChips += parsedYear
+        }
+        val sortedYears = yearChips.sortedDescending()
         return HealthTestSummary(
-            year = kv["测试年度"].orEmpty(),
+            year = parsedYear,
             totalScore = kv["成绩"].orEmpty(),
             level = kv["等级"].orEmpty(),
             height = kv["身高"].orEmpty(),
             weight = kv["体重"].orEmpty(),
             updatedAt = kv["最后更新"].orEmpty(),
             items = items,
+            availableYears = sortedYears,
         )
     }
 

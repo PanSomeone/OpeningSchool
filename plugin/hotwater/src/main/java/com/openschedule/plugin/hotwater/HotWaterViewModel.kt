@@ -167,7 +167,13 @@ internal class HotWaterViewModel(
             )
             when (result) {
                 is Outcome.Success -> {
-                    _state.update { it.copy(isAuthBusy = false, isSmsSent = true) }
+                    _state.update {
+                        it.copy(
+                            isAuthBusy = false,
+                            isSmsSent = true,
+                            smsCodeInput = "",
+                        )
+                    }
                     startResendCooldown()
                 }
 
