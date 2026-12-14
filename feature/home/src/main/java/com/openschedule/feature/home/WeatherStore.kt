@@ -41,19 +41,45 @@ class WeatherStore(context: Context) {
 
     fun loadQWeatherHost(): String = prefs.getString(KEY_QWEATHER_HOST, "").orEmpty().trim()
 
-    fun loadQWeatherKey(): String =
-        prefs.getString(KEY_QWEATHER_KEY, DEFAULT_QWEATHER_KEY).orEmpty().trim()
+    fun hasBuiltInQWeatherKey(): Boolean = BuildConfig.QW_DATA.isNotEmpty()
 
-    fun saveQWeatherConfig(host: String, apiKey: String) {
+    /**
+     * 读取用户自行覆盖的和风 API Key（默认为空，不向界面回显内置密钥）。
+     * 若旧版本曾把默认明文密钥写入 SharedPreferences，此处会自动清理。
+     */
+    fun loadCustomQWeatherKey(): String {
+        val stored = prefs.getString(KEY_QWEATHER_KEY, "").orEmpty().trim()
+        if (stored.isNotEmpty() && stored == decodeBuiltInKey()) {
+            prefs.edit().remove(KEY_QWEATHER_KEY).apply()
+            return ""
+        }
+        return stored
+    }
+
+    /** 仅在发起天气请求时在内存中解析实际使用的密钥，不在源码、界面或持久化中明文暴露内置密钥。 */
+    fun resolveQWeatherKey(): String = loadCustomQWeatherKey().ifBlank { decodeBuiltInKey() }
+
+    fun saveQWeatherConfig(host: String, customApiKey: String) {
         val cleanHost = host.trim()
             .removePrefix("https://")
             .removePrefix("http://")
             .trimEnd('/')
-        val cleanKey = apiKey.trim()
-        prefs.edit()
-            .putString(KEY_QWEATHER_HOST, cleanHost)
-            .putString(KEY_QWEATHER_KEY, cleanKey)
-            .apply()
+        val cleanKey = customApiKey.trim()
+        val editor = prefs.edit().putString(KEY_QWEATHER_HOST, cleanHost)
+        if (cleanKey.isBlank() || cleanKey == decodeBuiltInKey()) {
+            editor.remove(KEY_QWEATHER_KEY)
+        } else {
+            editor.putString(KEY_QWEATHER_KEY, cleanKey)
+        }
+        editor.apply()
+    }
+
+    private fun decodeBuiltInKey(): String {
+        val data = BuildConfig.QW_DATA
+        val mask = BuildConfig.QW_MASK
+        if (data.isEmpty() || data.size != mask.size) return ""
+        val out = ByteArray(data.size) { i -> ((data[i] xor mask[i]) and 0xFF).toByte() }
+        return String(out, Charsets.UTF_8)
     }
 
     companion object {
@@ -63,8 +89,6 @@ class WeatherStore(context: Context) {
             latitude = 30.5928,
             longitude = 114.3055,
         )
-
-        const val DEFAULT_QWEATHER_KEY = "3e4c1298434a45989417cb9fe3f5343e"
 
         private const val KEY_PLACES = "places"
         private const val KEY_ACTIVE = "active"

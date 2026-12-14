@@ -129,6 +129,19 @@
         </receiver>
 
         <receiver
+            android:name=".app.widget.WeeklyGridWidgetProvider"
+            android:exported="true"
+            android:label="本周课表网格 (4×4)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.openschedule.widget.ACTION_REFRESH_ALL" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_weekly_grid_info" />
+        </receiver>
+
+        <receiver
             android:name=".app.widget.CampusLiveWidgetProvider"
             android:exported="true"
             android:label="校园实时数据 (2×2)">

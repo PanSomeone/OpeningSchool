@@ -476,7 +476,8 @@ class CampusAccountStore(context: Context) {
             Timetable(
                 name = "华农 $year-$term 课表",
                 semesterStart = semStart,
-                totalWeeks = courses.flatMap { it.weeks }.maxOrNull()?.coerceIn(16, 25) ?: 20,
+                // 统一至少 20 周，避免仅按结课周（如第 16 周）截断而遗漏后续考试周
+                totalWeeks = resolveImportedTotalWeeks(courses),
                 courses = courses,
             )
         }
@@ -511,6 +512,14 @@ class CampusAccountStore(context: Context) {
     }
 
     companion object {
+        /**
+         * 一键导入课表时统一至少保留 20 周，防止仅按最后结课周（如第 16 周）截断而丢失后续考试周。
+         */
+        fun resolveImportedTotalWeeks(courses: List<Course>): Int {
+            val maxCourseWeek = courses.flatMap { it.weeks }.maxOrNull() ?: 0
+            return maxOf(Timetable.DEFAULT_TOTAL_WEEKS, maxCourseWeek).coerceAtMost(30)
+        }
+
         private const val PREFS_NAME = "openschedule_campus_account"
         private const val LION_BASE = "https://lion.hzau.edu.cn/app/v2"
         private const val LION_PUBLIC_KEY_B64 =

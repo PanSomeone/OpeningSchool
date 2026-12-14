@@ -122,9 +122,10 @@ class HealthCloudPlugin : HostPlugin {
                     }
                     LiquidGlass.safePut(host, KEY_CACHE_SOUTHLAKE, sl.toString())
                     runCatching {
-                        val cas = HzauCasSession()
-                        cas.login(u, p)
-                        saveTables(KEY_CACHE_LAKE_RUN, cas.fetchHealthTables("stu_sun_score"))
+                        saveTables(
+                            KEY_CACHE_LAKE_RUN,
+                            HzauCasSession.fetchHealthTablesSafe(u, p, "stu_sun_score"),
+                        )
                     }
                     sl
                 },
@@ -249,32 +250,51 @@ class HealthCloudPlugin : HostPlugin {
         var selectedYearIdx = 0
         var statusMsg = ""
         var autoTriggered = false
+        var isLoading = false
+        var activeSeq = 0
+        var activeYearArg = ""
         val holder = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
+        fun yearArgFor(idx: Int): String =
+            if (idx == 0) "" else "${years[idx].toInt() - 1}-${years[idx]}_1"
+
+        fun cacheKeyFor(yearArg: String): String =
+            if (yearArg.isBlank()) KEY_CACHE_TEST_SCORES else "${KEY_CACHE_TEST_SCORES}_$yearArg"
 
         lateinit var render: () -> Unit
 
-        fun fetchTest() {
+        fun fetchTest(force: Boolean = false) {
             val (u, p) = credentials()
             if (u.isBlank() || p.isBlank()) {
                 LiquidGlass.openSettingsLogin(context, host)
                 return
             }
-            val yearArg = if (selectedYearIdx == 0) "" else "${years[selectedYearIdx].toInt() - 1}-${years[selectedYearIdx]}_1"
-            statusMsg = "正在加载体测成绩..."
+            val yearArg = yearArgFor(selectedYearIdx)
+            if (isLoading && yearArg == activeYearArg && !force) return
+            val mySeq = ++activeSeq
+            activeYearArg = yearArg
+            isLoading = true
+            statusMsg = "正在加载..."
             render()
             LiquidGlass.runAsync(
                 work = {
-                    val cas = HzauCasSession()
-                    cas.login(u, p)
-                    val tables = cas.fetchHealthTables("stu_ht_score", yearArg)
-                    saveTables(KEY_CACHE_TEST_SCORES, tables)
-                    tables
+                    HzauCasSession.fetchHealthTablesSafe(u, p, "stu_ht_score", yearArg)
                 },
-                onSuccess = {
-                    statusMsg = ""
+                onSuccess = { tables ->
+                    if (mySeq != activeSeq) return@runAsync
+                    isLoading = false
+                    val parsed = HzauParsers.parseHealthTest(tables)
+                    if (parsed.totalScore.isNotBlank() || parsed.items.isNotEmpty()) {
+                        saveTables(cacheKeyFor(yearArg), tables)
+                        statusMsg = ""
+                    } else {
+                        statusMsg = "该年度暂无体测成绩"
+                    }
                     render()
                 },
                 onError = { err ->
+                    if (mySeq != activeSeq) return@runAsync
+                    isLoading = false
                     statusMsg = "加载失败：${err.message}"
                     render()
                 },
@@ -288,7 +308,10 @@ class HealthCloudPlugin : HostPlugin {
                 holder.addView(LiquidGlass.accountMissingCard(context, accentBlue, host))
             }
 
-            val summary = HzauParsers.parseHealthTest(cachedTables(KEY_CACHE_TEST_SCORES))
+            val curYearArg = yearArgFor(selectedYearIdx)
+            val cachedForYear = cachedTables(cacheKeyFor(curYearArg))
+                .ifEmpty { if (curYearArg.isBlank()) cachedTables(KEY_CACHE_TEST_SCORES) else emptyList() }
+            val summary = HzauParsers.parseHealthTest(cachedForYear)
             val blueFg = LiquidGlass.readableAccent(context, accentBlue)
 
             val topCard = LiquidGlass.card(context, tintColor = accentBlue)
@@ -325,15 +348,25 @@ class HealthCloudPlugin : HostPlugin {
             topCard.addView(LiquidGlass.spacer(context, 10))
             topCard.addView(
                 LiquidGlass.chipRow(context, years, selectedYearIdx, accentBlue) { idx ->
-                    selectedYearIdx = idx
-                    fetchTest()
+                    if (selectedYearIdx != idx) {
+                        selectedYearIdx = idx
+                        fetchTest(force = true)
+                    } else if (!isLoading) {
+                        fetchTest(force = false)
+                    }
                 },
             )
             if (statusMsg.isNotBlank()) {
                 topCard.addView(LiquidGlass.text(context, statusMsg, 12.5f, LiquidGlass.textSecondary(context)))
             }
             topCard.addView(LiquidGlass.spacer(context, 6))
-            topCard.addView(LiquidGlass.pillButton(context, "刷新体测成绩", accentBlue) { fetchTest() })
+            topCard.addView(
+                LiquidGlass.pillButton(
+                    context,
+                    if (isLoading) "加载中..." else "刷新体测成绩",
+                    accentBlue,
+                ) { if (!isLoading) fetchTest(force = false) },
+            )
             holder.addView(topCard)
 
             if (summary.items.isNotEmpty()) {
@@ -390,10 +423,8 @@ class HealthCloudPlugin : HostPlugin {
             render()
             LiquidGlass.runAsync(
                 work = {
-                    val cas = HzauCasSession()
-                    cas.login(u, p)
-                    saveTables(KEY_CACHE_PE_SCORES, cas.fetchHealthTables("stu_pe_score"))
-                    saveTables(KEY_CACHE_TEST_ORDERS, cas.fetchHealthTables("stu_ht_order"))
+                    saveTables(KEY_CACHE_PE_SCORES, HzauCasSession.fetchHealthTablesSafe(u, p, "stu_pe_score"))
+                    saveTables(KEY_CACHE_TEST_ORDERS, HzauCasSession.fetchHealthTablesSafe(u, p, "stu_ht_order"))
                 },
                 onSuccess = {
                     statusMsg = ""

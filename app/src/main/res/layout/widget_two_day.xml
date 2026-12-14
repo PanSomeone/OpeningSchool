@@ -5,38 +5,80 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_glass_bg"
     android:orientation="horizontal"
-    android:padding="12dp">
+    android:padding="10dp">
 
+    <!-- 左列：今日 -->
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="match_parent"
         android:layout_weight="1"
         android:background="@drawable/widget_glass_tile"
         android:orientation="vertical"
-        android:padding="10dp">
+        android:padding="9dp">
 
-        <TextView
-            android:id="@+id/col_today_title"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="今天"
-            android:textColor="@color/widget_accent_blue"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/col_today_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="今日"
+                android:textColor="@color/widget_accent_blue"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/col_today_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="10sp" />
+        </LinearLayout>
 
         <TextView
-            android:id="@+id/col_today_body"
+            android:id="@+id/col_today_empty"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="6dp"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:lineSpacingExtra="3dp"
-            android:maxLines="5"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="12sp" />
+            android:gravity="center"
+            android:text="今日无课"
+            android:textColor="@color/widget_text_secondary"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <LinearLayout android:id="@+id/td_row_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:id="@+id/td_bar_1" android:layout_width="3dp" android:layout_height="26dp" android:layout_marginEnd="6dp" android:contentDescription="@null" android:src="@drawable/widget_bar_pill" />
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/td_t_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="11.5sp" android:textStyle="bold" />
+                <TextView android:id="@+id/td_s_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="10sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/td_row_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:id="@+id/td_bar_2" android:layout_width="3dp" android:layout_height="26dp" android:layout_marginEnd="6dp" android:contentDescription="@null" android:src="@drawable/widget_bar_pill" />
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/td_t_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="11.5sp" android:textStyle="bold" />
+                <TextView android:id="@+id/td_s_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="10sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/td_row_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:id="@+id/td_bar_3" android:layout_width="3dp" android:layout_height="26dp" android:layout_marginEnd="6dp" android:contentDescription="@null" android:src="@drawable/widget_bar_pill" />
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/td_t_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="11.5sp" android:textStyle="bold" />
+                <TextView android:id="@+id/td_s_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="10sp" />
+            </LinearLayout>
+        </LinearLayout>
     </LinearLayout>
 
+    <!-- 右列：明日 -->
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="match_parent"
@@ -44,27 +86,67 @@
         android:layout_weight="1"
         android:background="@drawable/widget_glass_tile"
         android:orientation="vertical"
-        android:padding="10dp">
+        android:padding="9dp">
 
-        <TextView
-            android:id="@+id/col_tomorrow_title"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="明天"
-            android:textColor="@color/widget_accent_teal"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/col_tomorrow_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="明日"
+                android:textColor="@color/widget_accent_teal"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/col_tomorrow_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="10sp" />
+        </LinearLayout>
 
         <TextView
-            android:id="@+id/col_tomorrow_body"
+            android:id="@+id/col_tomorrow_empty"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="6dp"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:lineSpacingExtra="3dp"
-            android:maxLines="5"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="12sp" />
+            android:gravity="center"
+            android:text="明日无课"
+            android:textColor="@color/widget_text_secondary"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <LinearLayout android:id="@+id/tm_row_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:id="@+id/tm_bar_1" android:layout_width="3dp" android:layout_height="26dp" android:layout_marginEnd="6dp" android:contentDescription="@null" android:src="@drawable/widget_bar_pill" />
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/tm_t_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="11.5sp" android:textStyle="bold" />
+                <TextView android:id="@+id/tm_s_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="10sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/tm_row_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:id="@+id/tm_bar_2" android:layout_width="3dp" android:layout_height="26dp" android:layout_marginEnd="6dp" android:contentDescription="@null" android:src="@drawable/widget_bar_pill" />
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/tm_t_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="11.5sp" android:textStyle="bold" />
+                <TextView android:id="@+id/tm_s_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="10sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/tm_row_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:id="@+id/tm_bar_3" android:layout_width="3dp" android:layout_height="26dp" android:layout_marginEnd="6dp" android:contentDescription="@null" android:src="@drawable/widget_bar_pill" />
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/tm_t_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="11.5sp" android:textStyle="bold" />
+                <TextView android:id="@+id/tm_s_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="10sp" />
+            </LinearLayout>
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

@@ -50,11 +50,7 @@ object WebScheduleParser {
 
         val warnings = mutableListOf<String>()
         val maxWeek = best.courses.flatMap { it.weeks }.maxOrNull() ?: 0
-        val totalWeeks = if (maxWeek <= 0) {
-            Timetable.DEFAULT_TOTAL_WEEKS
-        } else {
-            maxWeek.coerceIn(14, 30)
-        }
+        val totalWeeks = maxOf(Timetable.DEFAULT_TOTAL_WEEKS, maxWeek).coerceAtMost(30)
 
         val basePeriods = Timetable.defaultPeriods()
         val maxPeriod = best.courses.maxOfOrNull { it.endPeriod } ?: basePeriods.size

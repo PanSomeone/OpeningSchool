@@ -1,13 +1,21 @@
 package com.openschedule.plugin.hzau.mobility
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -24,15 +32,25 @@ import com.openschedule.plugin.sdk.NativeWidget
 import com.openschedule.plugin.sdk.PluginHost
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Collections
+import java.util.concurrent.Executors
+import kotlin.math.PI
 import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 /**
  * 华农「校巴与充电桩」原生液态玻璃插件。
@@ -303,6 +321,7 @@ class MobilityPlugin : HostPlugin {
         val lat: Double,
         val lng: Double,
         val speedKmh: Double,
+        val headingDeg: Double,
         val timeText: String,
     )
 
@@ -319,7 +338,9 @@ class MobilityPlugin : HostPlugin {
                         for (j in 0 until rawStations.length()) {
                             val stObj = rawStations.optJSONObject(j)
                             if (stObj != null) {
-                                val stName = stObj.optString("stationName").trim()
+                                val stName = stObj.optString("stationName")
+                                    .trim()
+                                    .replace(Regex("\\s+"), " ")
                                 val lat = stObj.optDouble("latitude", Double.NaN)
                                 val lng = stObj.optDouble("longitude", Double.NaN)
                                 if (stName.isNotBlank() && !lat.isNaN() && !lng.isNaN() && lat > 1.0 && lng > 1.0) {
@@ -360,6 +381,8 @@ class MobilityPlugin : HostPlugin {
                     val digits = Regex("\\d{2,4}$").find(plate)?.value ?: plate.takeLast(3)
                     val rawTm = p.optString("tm").trim()
                     val timeText = if (rawTm.contains("T")) rawTm.substringAfter("T").take(8) else rawTm.takeLast(8)
+                    val heading = p.optDouble("directionDegree", Double.NaN)
+                        .takeIf { !it.isNaN() } ?: -1.0
                     add(
                         LiveBus(
                             plate = plate,
@@ -368,6 +391,7 @@ class MobilityPlugin : HostPlugin {
                             lat = lat,
                             lng = lng,
                             speedKmh = p.optDouble("speed", 0.0).coerceAtLeast(0.0),
+                            headingDeg = heading,
                             timeText = timeText,
                         ),
                     )
@@ -404,15 +428,47 @@ class MobilityPlugin : HostPlugin {
         if (nearestIdx == targetStationIdx) {
             return nearestIdx to nearestDist
         }
+
+        // 结合车速与航向角判断正向/返程，使到站估算更贴合校园往返线路
+        var stepDir = if (targetStationIdx >= nearestIdx) 1 else -1
+        if (bus.speedKmh >= 3.0 && bus.headingDeg >= 0.0) {
+            val hRad = Math.toRadians(bus.headingDeg)
+            val hx = sin(hRad)
+            val hy = cos(hRad)
+            val cosLat = cos(Math.toRadians(bus.lat))
+            val fwdDot = if (nearestIdx < st.lastIndex) {
+                val dx = (st[nearestIdx + 1].lng - st[nearestIdx].lng) * cosLat
+                val dy = st[nearestIdx + 1].lat - st[nearestIdx].lat
+                val len = hypot(dx, dy).coerceAtLeast(1e-9)
+                (dx * hx + dy * hy) / len
+            } else {
+                -2.0
+            }
+            val revDot = if (nearestIdx > 0) {
+                val dx = (st[nearestIdx - 1].lng - st[nearestIdx].lng) * cosLat
+                val dy = st[nearestIdx - 1].lat - st[nearestIdx].lat
+                val len = hypot(dx, dy).coerceAtLeast(1e-9)
+                (dx * hx + dy * hy) / len
+            } else {
+                -2.0
+            }
+            if (fwdDot > revDot && fwdDot > 0.15) stepDir = 1
+            else if (revDot > fwdDot && revDot > 0.15) stepDir = -1
+        }
+
         var pathDist = nearestDist
-        val n = st.size
         var cur = nearestIdx
-        var steps = 0
-        while (cur != targetStationIdx && steps < n) {
-            val next = (cur + 1) % n
+        var dir = stepDir
+        var guard = 0
+        val maxSteps = st.size * 2 + 2
+        while (cur != targetStationIdx && guard++ < maxSteps) {
+            var next = cur + dir
+            if (next < 0 || next > st.lastIndex) {
+                dir = -dir
+                next = (cur + dir).coerceIn(0, st.lastIndex)
+            }
             pathDist += haversineMeters(st[cur].lat, st[cur].lng, st[next].lat, st[next].lng)
             cur = next
-            steps++
         }
         return nearestIdx to pathDist
     }
@@ -429,60 +485,99 @@ class MobilityPlugin : HostPlugin {
         var lastUpdated = ""
         var statusMsg = ""
         var mapExpanded = false
+        var savedMapRouteId = -1
+        var savedMapScale = 1f
+        var savedMapPanX = 0f
+        var savedMapPanY = 0f
+        var isAttached = true
 
+        val mainHandler = Handler(Looper.getMainLooper())
         lateinit var render: () -> Unit
 
-        fun load() {
-            statusMsg = "正在同步校巴实时位置..."
-            render()
+        fun load(silent: Boolean = false) {
+            if (!silent) {
+                statusMsg = "正在同步校巴实时位置..."
+                render()
+            }
             LiquidGlass.runAsync(
                 work = {
-                    val r = HzauPublicClient.getBusRoutes()
+                    val r = if (routes.isEmpty() || !silent) {
+                        HzauPublicClient.getBusRoutes()
+                    } else {
+                        null
+                    }
                     val v = runCatching { HzauPublicClient.getOnlineBuses() }.getOrElse { JSONArray() }
                     r to v
                 },
                 onSuccess = { (rArr, vArr) ->
-                    val parsedRoutes = parseRoutes(rArr)
-                    val parsedVehicles = parseVehicles(vArr)
-                    routes = parsedRoutes
-                    vehicles = parsedVehicles
-                    lastUpdated = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
-                    // 缓存含坐标的精简线路结构（约 6 KB，远低于 16 KB 上限）
-                    val slim = JSONArray()
-                    parsedRoutes.forEach { rt ->
-                        val stArr = JSONArray()
-                        rt.stations.forEach { s ->
-                            stArr.put(
-                                JSONObject()
-                                    .put("stationId", s.id)
-                                    .put("stationName", s.name)
-                                    .put("stationSort", s.sort)
-                                    .put("latitude", s.lat)
-                                    .put("longitude", s.lng),
-                            )
+                    if (!isAttached) return@runAsync
+                    if (rArr != null) {
+                        val parsedRoutes = parseRoutes(rArr)
+                        if (parsedRoutes.isNotEmpty()) {
+                            routes = parsedRoutes
+                            val slim = JSONArray()
+                            parsedRoutes.forEach { rt ->
+                                val stArr = JSONArray()
+                                rt.stations.forEach { s ->
+                                    stArr.put(
+                                        JSONObject()
+                                            .put("stationId", s.id)
+                                            .put("stationName", s.name)
+                                            .put("stationSort", s.sort)
+                                            .put("latitude", s.lat)
+                                            .put("longitude", s.lng),
+                                    )
+                                }
+                                slim.put(
+                                    JSONObject()
+                                        .put("routeId", rt.id)
+                                        .put("routeName", rt.name)
+                                        .put("routeStationVOS", stArr),
+                                )
+                            }
+                            LiquidGlass.safePut(host, KEY_CACHE_ROUTES, slim.toString())
                         }
-                        slim.put(
-                            JSONObject()
-                                .put("routeId", rt.id)
-                                .put("routeName", rt.name)
-                                .put("routeStationVOS", stArr),
-                        )
                     }
-                    LiquidGlass.safePut(host, KEY_CACHE_ROUTES, slim.toString())
+                    vehicles = parseVehicles(vArr)
+                    lastUpdated = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
                     statusMsg = ""
                     render()
                 },
                 onError = { err ->
-                    statusMsg = "同步失败：${err.message}"
-                    render()
+                    if (!isAttached) return@runAsync
+                    if (!silent) {
+                        statusMsg = "同步失败：${err.message}"
+                        render()
+                    }
                 },
             )
         }
 
+        val autoRefreshTask = object : Runnable {
+            override fun run() {
+                if (!isAttached) return
+                load(silent = true)
+                mainHandler.postDelayed(this, AUTO_REFRESH_MS)
+            }
+        }
+        root.addOnAttachStateChangeListener(
+            object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    isAttached = true
+                    mainHandler.removeCallbacks(autoRefreshTask)
+                    mainHandler.postDelayed(autoRefreshTask, AUTO_REFRESH_MS)
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    isAttached = false
+                    mainHandler.removeCallbacks(autoRefreshTask)
+                }
+            },
+        )
+
         render = {
             holder.removeAllViews()
             val greenFg = LiquidGlass.readableAccent(context, accentGreen)
-            val blueFg = LiquidGlass.readableAccent(context, accentBlue)
 
             val topCard = LiquidGlass.card(context, padV = 12, bottomMarginDp = 10)
             val titleRow = LinearLayout(context).apply {
@@ -494,7 +589,7 @@ class MobilityPlugin : HostPlugin {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
             titleRow.addView(
-                LiquidGlass.pillButton(context, "刷新", accentGreen, primary = false) { load() },
+                LiquidGlass.pillButton(context, "刷新", accentGreen, primary = false) { load(silent = false) },
             )
             topCard.addView(titleRow)
 
@@ -502,6 +597,12 @@ class MobilityPlugin : HostPlugin {
                 val safeRouteIdx = selectedRouteIdx.coerceIn(0, routes.lastIndex)
                 selectedRouteIdx = safeRouteIdx
                 val activeRoute = routes[safeRouteIdx]
+                if (savedMapRouteId != activeRoute.id) {
+                    savedMapRouteId = activeRoute.id
+                    savedMapScale = 1f
+                    savedMapPanX = 0f
+                    savedMapPanY = 0f
+                }
                 val stationNames = activeRoute.stations.map { it.name }
                 val stIdx = stationNames.indexOf(selectedStationName).let { if (it >= 0) it else 0 }
                 val targetStation = activeRoute.stations[stIdx]
@@ -535,7 +636,7 @@ class MobilityPlugin : HostPlugin {
                 }
                 holder.addView(topCard)
 
-                // 2. 预计到站英雄卡片（参考深绿高对比度卡片）
+                // 2. 预计到站卡片
                 val routeBuses = vehicles.filter { it.routeId == activeRoute.id }
                 val busStats = routeBuses.map { bus ->
                     val (nearIdx, alongMeters) = estimateAlongRouteMeters(activeRoute, bus, stIdx)
@@ -595,7 +696,7 @@ class MobilityPlugin : HostPlugin {
                     etaCard.addView(
                         LiquidGlass.text(
                             context,
-                            "${routeBuses.size} 辆有近期定位$upd",
+                            "${routeBuses.size} 辆在线 · 每 15 秒自动刷新$upd",
                             12f,
                             Color.parseColor("#BBF7D0"),
                         ),
@@ -615,15 +716,15 @@ class MobilityPlugin : HostPlugin {
                 }
                 holder.addView(etaCard)
 
-                // 3. 原生交互线路与实时车辆 Canvas 地图（支持点击切站 + 双指缩放拖动）
+                // 3. 简洁原生交互校巴地图（真实等比地理瓦片底图 + 矢量线路 + 实时车辆，无嵌入式网页）
                 val mapFrame = FrameLayout(context).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        LiquidGlass.dp(context, if (mapExpanded) 410 else 270),
+                        LiquidGlass.dp(context, if (mapExpanded) 460 else 290),
                     ).apply { bottomMargin = LiquidGlass.dp(context, 6) }
                     background = GradientDrawable().apply {
                         cornerRadius = LiquidGlass.dpF(context, 18f)
-                        setColor(if (LiquidGlass.isDark(context)) Color.parseColor("#1E2430") else Color.parseColor("#EEF2F6"))
+                        setColor(if (LiquidGlass.isDark(context)) Color.parseColor("#181E29") else Color.parseColor("#EDF1F5"))
                         setStroke(
                             LiquidGlass.dp(context, 1).coerceAtLeast(1),
                             if (LiquidGlass.isDark(context)) Color.parseColor("#38FFFFFF") else Color.parseColor("#24000000"),
@@ -637,6 +738,14 @@ class MobilityPlugin : HostPlugin {
                     selectedStationIdx = stIdx,
                     buses = routeBuses,
                     dark = LiquidGlass.isDark(context),
+                    initialScale = savedMapScale,
+                    initialPanX = savedMapPanX,
+                    initialPanY = savedMapPanY,
+                    onTransformChange = { sc, px, py ->
+                        savedMapScale = sc
+                        savedMapPanX = px
+                        savedMapPanY = py
+                    },
                     onSelectStation = { idx ->
                         selectedStationName = activeRoute.stations[idx].name
                         host?.putString(KEY_BUS_STATION, selectedStationName)
@@ -652,17 +761,29 @@ class MobilityPlugin : HostPlugin {
                     setPadding(0, LiquidGlass.dp(context, 8), LiquidGlass.dp(context, 8), 0)
                 }
                 ctrlRow.addView(
+                    LiquidGlass.badge(context, "＋", accentBlue).apply {
+                        setOnClickListener { mapView.zoomBy(1.35f) }
+                    },
+                )
+                ctrlRow.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(LiquidGlass.dp(context, 5), 1) })
+                ctrlRow.addView(
+                    LiquidGlass.badge(context, "－", accentBlue).apply {
+                        setOnClickListener { mapView.zoomBy(0.75f) }
+                    },
+                )
+                ctrlRow.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(LiquidGlass.dp(context, 5), 1) })
+                ctrlRow.addView(
+                    LiquidGlass.badge(context, "复位", accentTeal).apply {
+                        setOnClickListener { mapView.resetTransform() }
+                    },
+                )
+                ctrlRow.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(LiquidGlass.dp(context, 5), 1) })
+                ctrlRow.addView(
                     LiquidGlass.badge(context, if (mapExpanded) "收起" else "放大", accentGreen).apply {
                         setOnClickListener {
                             mapExpanded = !mapExpanded
                             render()
                         }
-                    },
-                )
-                ctrlRow.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(LiquidGlass.dp(context, 6), 1) })
-                ctrlRow.addView(
-                    LiquidGlass.badge(context, "复位", accentBlue).apply {
-                        setOnClickListener { mapView.resetTransform() }
                     },
                 )
                 mapFrame.addView(
@@ -674,14 +795,7 @@ class MobilityPlugin : HostPlugin {
                     ),
                 )
                 holder.addView(mapFrame)
-                holder.addView(
-                    LiquidGlass.text(
-                        context,
-                        "橙色为候车站 · 点站点切换，双指缩放拖动。连线示意站序。",
-                        11.5f,
-                        LiquidGlass.textSecondary(context),
-                    ).apply { setPadding(LiquidGlass.dp(context, 4), 0, 0, LiquidGlass.dp(context, 8)) },
-                )
+                holder.addView(LiquidGlass.spacer(context, 4))
 
                 // 4. 车辆实时位置明细
                 if (busStats.isNotEmpty()) {
@@ -693,6 +807,11 @@ class MobilityPlugin : HostPlugin {
                         val row = LinearLayout(context).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
+                            setOnClickListener {
+                                selectedStationName = nearStation.name
+                                host?.putString(KEY_BUS_STATION, selectedStationName)
+                                render()
+                            }
                         }
                         val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
                         col.addView(
@@ -768,35 +887,36 @@ class MobilityPlugin : HostPlugin {
                 }
                 holder.addView(topCard)
             }
-
-            val footRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            footRow.addView(
-                LiquidGlass.pillButton(context, "打开官方原版地图", blueFg, primary = false) {
-                    LiquidGlass.openUrl(context, "https://car.hzau.edu.cn/passenger/pages/map")
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-            )
-            holder.addView(footRow)
         }
 
         render()
-        load()
+        load(silent = false)
         root.addView(holder)
         return root
     }
 
+    /**
+     * 简洁原生校巴地图视图：
+     * - 采用标准 Web Mercator 等比地理投影（无横向/纵向拉伸变形）
+     * - 异步加载极简低饱和度真实校园底图瓦片（GCJ-02 坐标系与华农校巴坐标精确对齐，离线自动退回极简网格）
+     * - 叠加高对比度蓝色线路、白色描边站点、橙色候车站与实时车辆航向胶囊
+     */
     private inner class BusRouteMapView(
         context: Context,
         private val route: BusRoute,
         private val selectedStationIdx: Int,
         private val buses: List<LiveBus>,
         private val dark: Boolean,
+        initialScale: Float,
+        initialPanX: Float,
+        initialPanY: Float,
+        private val onTransformChange: (Float, Float, Float) -> Unit,
         private val onSelectStation: (Int) -> Unit,
     ) : View(context) {
 
-        private var scaleFactor = 1f
-        private var panX = 0f
-        private var panY = 0f
+        private var scaleFactor = initialScale.coerceIn(0.75f, 3.8f)
+        private var panX = initialPanX
+        private var panY = initialPanY
         private var lastTouchX = 0f
         private var lastTouchY = 0f
         private var downX = 0f
@@ -808,21 +928,67 @@ class MobilityPlugin : HostPlugin {
             context,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScale(detector: ScaleGestureDetector): Boolean {
-                    scaleFactor = (scaleFactor * detector.scaleFactor).coerceIn(0.85f, 4.0f)
-                    invalidate()
+                    val prev = scaleFactor
+                    val next = (scaleFactor * detector.scaleFactor).coerceIn(0.75f, 3.8f)
+                    if (next != prev) {
+                        val ratio = next / prev
+                        val fx = detector.focusX - width / 2f
+                        val fy = detector.focusY - height / 2f
+                        panX = (panX - fx) * ratio + fx
+                        panY = (panY - fy) * ratio + fy
+                        scaleFactor = next
+                        onTransformChange(scaleFactor, panX, panY)
+                        invalidate()
+                    }
                     return true
                 }
             },
         )
 
+        private val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = if (dark) {
+                // 暗色模式：反转并低饱和偏冷灰蓝，保持简洁不抢眼
+                val invert = ColorMatrix(
+                    floatArrayOf(
+                        -0.78f, 0f, 0f, 0f, 215f,
+                        0f, -0.78f, 0f, 0f, 222f,
+                        0f, 0f, -0.72f, 0f, 232f,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                )
+                val sat = ColorMatrix().apply { setSaturation(0.22f) }
+                invert.postConcat(sat)
+                ColorMatrixColorFilter(invert)
+            } else {
+                // 亮色模式：柔和低饱和极简底图，突出线路与校巴胶囊
+                val sat = ColorMatrix().apply { setSaturation(0.30f) }
+                val soft = ColorMatrix(
+                    floatArrayOf(
+                        0.92f, 0f, 0f, 0f, 16f,
+                        0f, 0.93f, 0f, 0f, 16f,
+                        0f, 0f, 0.91f, 0f, 16f,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                )
+                sat.postConcat(soft)
+                ColorMatrixColorFilter(sat)
+            }
+        }
         private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (dark) Color.parseColor("#2A3344") else Color.parseColor("#D5DCE4")
+            color = if (dark) Color.parseColor("#242E3F") else Color.parseColor("#D8E0E8")
             strokeWidth = LiquidGlass.dpF(context, 1f)
+        }
+        private val routeCasingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (dark) Color.parseColor("#CC0F172A") else Color.parseColor("#EEFFFFFF")
+            style = Paint.Style.STROKE
+            strokeWidth = LiquidGlass.dpF(context, 6.2f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
         private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#2563EB")
             style = Paint.Style.STROKE
-            strokeWidth = LiquidGlass.dpF(context, 3.2f)
+            strokeWidth = LiquidGlass.dpF(context, 3.4f)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
@@ -835,6 +1001,10 @@ class MobilityPlugin : HostPlugin {
             style = Paint.Style.STROKE
             strokeWidth = LiquidGlass.dpF(context, 2.4f)
         }
+        private val selectedHalo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#38EA580C")
+            style = Paint.Style.FILL
+        }
         private val selectedFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#EA580C")
             style = Paint.Style.FILL
@@ -842,16 +1012,34 @@ class MobilityPlugin : HostPlugin {
         private val selectedRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.STROKE
-            strokeWidth = LiquidGlass.dpF(context, 3f)
+            strokeWidth = LiquidGlass.dpF(context, 2.8f)
+        }
+        private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (dark) Color.parseColor("#CC0F172A") else Color.parseColor("#D9FFFFFF")
+            style = Paint.Style.FILL
+        }
+        private val selectedLabelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#EA580C")
+            style = Paint.Style.FILL
         }
         private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (dark) Color.parseColor("#E2E8F0") else Color.parseColor("#1E293B")
+            color = if (dark) Color.parseColor("#F1F5F9") else Color.parseColor("#0F172A")
+            textSize = LiquidGlass.dpF(context, 10f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        private val selectedLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
             textSize = LiquidGlass.dpF(context, 10.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
         private val busBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#14532D")
+            style = Paint.Style.FILL
+        }
+        private val busDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#22C55E")
             style = Paint.Style.FILL
         }
         private val busBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -865,12 +1053,40 @@ class MobilityPlugin : HostPlugin {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
+        private val hudBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (dark) Color.parseColor("#B80F172A") else Color.parseColor("#CCFFFFFF")
+            style = Paint.Style.FILL
+        }
+        private val hudLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (dark) Color.parseColor("#CBD5E1") else Color.parseColor("#334155")
+            style = Paint.Style.STROKE
+            strokeWidth = LiquidGlass.dpF(context, 1.4f)
+        }
+        private val hudTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (dark) Color.parseColor("#CBD5E1") else Color.parseColor("#334155")
+            textSize = LiquidGlass.dpF(context, 9.5f)
+            textAlign = Paint.Align.CENTER
+        }
 
         fun resetTransform() {
             scaleFactor = 1f
             panX = 0f
             panY = 0f
+            onTransformChange(scaleFactor, panX, panY)
             invalidate()
+        }
+
+        fun zoomBy(multiplier: Float) {
+            val prev = scaleFactor
+            val next = (scaleFactor * multiplier).coerceIn(0.75f, 3.8f)
+            if (next != prev) {
+                val ratio = next / prev
+                panX *= ratio
+                panY *= ratio
+                scaleFactor = next
+                onTransformChange(scaleFactor, panX, panY)
+                invalidate()
+            }
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -895,12 +1111,13 @@ class MobilityPlugin : HostPlugin {
                         panY += dy
                         lastTouchX = event.x
                         lastTouchY = event.y
+                        onTransformChange(scaleFactor, panX, panY)
                         invalidate()
                     }
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved && !scaleDetector.isInProgress) {
-                        val hitRadius = LiquidGlass.dpF(context, 24f)
+                        val hitRadius = LiquidGlass.dpF(context, 26f)
                         var hitIdx = -1
                         var bestD = hitRadius
                         projectedStations.forEachIndexed { idx, (sx, sy) ->
@@ -919,14 +1136,25 @@ class MobilityPlugin : HostPlugin {
             return true
         }
 
+        private fun lngToWorldX(lng: Double, z: Int): Double {
+            val scale = 256.0 * (1 shl z)
+            return (lng + 180.0) / 360.0 * scale
+        }
+
+        private fun latToWorldY(lat: Double, z: Int): Double {
+            val scale = 256.0 * (1 shl z)
+            val rad = Math.toRadians(lat.coerceIn(-85.0, 85.0))
+            return (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0 * scale
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
-            // 地图网格线
-            val step = LiquidGlass.dpF(context, 42f)
+            // 1. 兜底极简坐标网格（底图瓦片加载前立即可见）
+            val step = LiquidGlass.dpF(context, 44f)
             var gx = step
             while (gx < w) {
                 canvas.drawLine(gx, 0f, gx, h, gridPaint)
@@ -942,66 +1170,139 @@ class MobilityPlugin : HostPlugin {
             val allLngs = route.stations.map { it.lng } + buses.map { it.lng }
             if (allLats.isEmpty()) return
 
-            val minLat = allLats.minOrNull() ?: return
-            val maxLat = allLats.maxOrNull() ?: return
-            val minLng = allLngs.minOrNull() ?: return
-            val maxLng = allLngs.maxOrNull() ?: return
-            val latSpan = (maxLat - minLat).coerceAtLeast(0.002)
-            val lngSpan = (maxLng - minLng).coerceAtLeast(0.002)
-            val pad = LiquidGlass.dpF(context, 38f)
-            val usableW = (w - pad * 2).coerceAtLeast(40f)
-            val usableH = (h - pad * 2).coerceAtLeast(40f)
+            // 2. 等比 Web Mercator 投影（根据当前视图与缩放自动挑选清晰瓦片层级 z=14..16）
+            val tileZoom = when {
+                scaleFactor >= 1.65f -> 16
+                scaleFactor < 0.82f -> 14
+                else -> 15
+            }
+            val xs = allLngs.map { lngToWorldX(it, tileZoom) }
+            val ys = allLats.map { latToWorldY(it, tileZoom) }
+            val minWx = xs.minOrNull() ?: return
+            val maxWx = xs.maxOrNull() ?: return
+            val minWy = ys.minOrNull() ?: return
+            val maxWy = ys.maxOrNull() ?: return
+            val centerWx = (minWx + maxWx) / 2.0
+            val centerWy = (minWy + maxWy) / 2.0
+            val spanWx = (maxWx - minWx).coerceAtLeast(180.0)
+            val spanWy = (maxWy - minWy).coerceAtLeast(120.0)
 
-            fun project(lat: Double, lng: Double): Pair<Float, Float> {
-                val nx = ((lng - minLng) / lngSpan).toFloat()
-                val ny = 1f - ((lat - minLat) / latSpan).toFloat()
-                val bx = pad + nx * usableW
-                val by = pad + ny * usableH
-                val sx = (bx - w / 2f) * scaleFactor + w / 2f + panX
-                val sy = (by - h / 2f) * scaleFactor + h / 2f + panY
+            val padX = LiquidGlass.dpF(context, 42f)
+            val padY = LiquidGlass.dpF(context, 48f)
+            val usableW = (w - padX * 2f).coerceAtLeast(60f)
+            val usableH = (h - padY * 2f).coerceAtLeast(60f)
+            // 统一纵横比缩放，彻底避免地图拉伸变形
+            val baseFitScale = min(usableW / spanWx.toFloat(), usableH / spanWy.toFloat())
+            val effectiveScale = baseFitScale * scaleFactor
+
+            fun worldToScreen(wx: Double, wy: Double): Pair<Float, Float> {
+                val sx = ((wx - centerWx) * effectiveScale).toFloat() + w / 2f + panX
+                val sy = ((wy - centerWy) * effectiveScale).toFloat() + h / 2f + panY
                 return sx to sy
             }
 
-            projectedStations.clear()
-            val path = Path()
-            route.stations.forEachIndexed { idx, s ->
-                val (sx, sy) = project(s.lat, s.lng)
-                projectedStations += sx to sy
-                if (idx == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
+            fun screenToWorld(sx: Float, sy: Float): Pair<Double, Double> {
+                val wx = centerWx + (sx - w / 2f - panX) / effectiveScale
+                val wy = centerWy + (sy - h / 2f - panY) / effectiveScale
+                return wx to wy
             }
-            canvas.drawPath(path, linePaint)
 
-            // 站点圆点与关键站名
-            val rNormal = LiquidGlass.dpF(context, 5.5f)
-            val rSel = LiquidGlass.dpF(context, 9.5f)
-            val placedLabels = mutableListOf<Pair<Float, Float>>()
-            route.stations.forEachIndexed { idx, s ->
-                val (sx, sy) = projectedStations[idx]
-                if (idx == selectedStationIdx) {
-                    canvas.drawCircle(sx, sy, rSel, selectedFill)
-                    canvas.drawCircle(sx, sy, rSel, selectedRing)
-                    canvas.drawText(s.name, sx, sy - rSel - LiquidGlass.dpF(context, 5f), labelPaint)
-                    placedLabels += sx to sy
-                } else {
-                    canvas.drawCircle(sx, sy, rNormal, stationFill)
-                    canvas.drawCircle(sx, sy, rNormal, stationStroke)
-                    val tooClose = placedLabels.any { (px, py) ->
-                        hypot((sx - px).toDouble(), (sy - py).toDouble()) < LiquidGlass.dpF(context, 54f)
-                    }
-                    if (!tooClose && (idx == 0 || idx == route.stations.lastIndex || idx % 2 == 0)) {
-                        canvas.drawText(s.name, sx, sy + rNormal + LiquidGlass.dpF(context, 12f), labelPaint)
-                        placedLabels += sx to sy
+            // 3. 渲染覆盖视口的极简地理底图瓦片
+            val (topLeftWx, topLeftWy) = screenToWorld(0f, 0f)
+            val (botRightWx, botRightWy) = screenToWorld(w, h)
+            val maxTileIdx = (1 shl tileZoom) - 1
+            val startTx = floor(topLeftWx / 256.0).toInt().coerceIn(0, maxTileIdx)
+            val endTx = floor(botRightWx / 256.0).toInt().coerceIn(0, maxTileIdx)
+            val startTy = floor(topLeftWy / 256.0).toInt().coerceIn(0, maxTileIdx)
+            val endTy = floor(botRightWy / 256.0).toInt().coerceIn(0, maxTileIdx)
+            val tileDst = RectF()
+            val tileSrc = Rect()
+            for (tx in startTx..endTx) {
+                for (ty in startTy..endTy) {
+                    val bmp = getOrFetchTile(tileZoom, tx, ty) { postInvalidate() }
+                    if (bmp != null && !bmp.isRecycled) {
+                        val (left, top) = worldToScreen(tx * 256.0, ty * 256.0)
+                        val (right, bottom) = worldToScreen((tx + 1) * 256.0, (ty + 1) * 256.0)
+                        // 多延展 0.5px 避免瓦片接缝白线
+                        tileDst.set(left - 0.5f, top - 0.5f, right + 0.5f, bottom + 0.5f)
+                        tileSrc.set(0, 0, bmp.width, bmp.height)
+                        canvas.drawBitmap(bmp, tileSrc, tileDst, tilePaint)
                     }
                 }
             }
 
-            // 在线车辆胶囊标记
+            // 4. 线路折线（外描边 + 亮蓝主线）
+            projectedStations.clear()
+            val path = Path()
+            route.stations.forEachIndexed { idx, s ->
+                val (sx, sy) = worldToScreen(lngToWorldX(s.lng, tileZoom), latToWorldY(s.lat, tileZoom))
+                projectedStations += sx to sy
+                if (idx == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
+            }
+            canvas.drawPath(path, routeCasingPaint)
+            canvas.drawPath(path, linePaint)
+
+            // 5. 站点圆点与防重叠胶囊站名
+            val rNormal = LiquidGlass.dpF(context, 5.2f)
+            val rSel = LiquidGlass.dpF(context, 8.8f)
+            val placedLabels = mutableListOf<Pair<Float, Float>>()
+
+            // 先绘制普通站点，最后绘制候车站以确保高亮始终在最上层
+            route.stations.forEachIndexed { idx, s ->
+                if (idx == selectedStationIdx) return@forEachIndexed
+                val (sx, sy) = projectedStations[idx]
+                canvas.drawCircle(sx, sy, rNormal, stationFill)
+                canvas.drawCircle(sx, sy, rNormal, stationStroke)
+                val shortLabel = s.name.substringBefore("（").substringBefore("(")
+                val minGap = if (scaleFactor >= 1.5f) LiquidGlass.dpF(context, 42f) else LiquidGlass.dpF(context, 56f)
+                val tooClose = placedLabels.any { (px, py) ->
+                    hypot((sx - px).toDouble(), (sy - py).toDouble()) < minGap
+                }
+                val selectedPos = projectedStations.getOrNull(selectedStationIdx)
+                val nearSelected = selectedPos != null &&
+                    hypot((sx - selectedPos.first).toDouble(), (sy - selectedPos.second).toDouble()) < LiquidGlass.dpF(context, 48f)
+                if (!tooClose && !nearSelected && (idx == 0 || idx == route.stations.lastIndex || idx % 2 == 0 || scaleFactor >= 1.6f)) {
+                    drawLabelPill(canvas, shortLabel, sx, sy + rNormal + LiquidGlass.dpF(context, 13f), selected = false)
+                    placedLabels += sx to sy
+                }
+            }
+
+            if (selectedStationIdx in route.stations.indices) {
+                val (sx, sy) = projectedStations[selectedStationIdx]
+                val s = route.stations[selectedStationIdx]
+                canvas.drawCircle(sx, sy, rSel + LiquidGlass.dpF(context, 6f), selectedHalo)
+                canvas.drawCircle(sx, sy, rSel, selectedFill)
+                canvas.drawCircle(sx, sy, rSel, selectedRing)
+                val selLabel = s.name.substringBefore("（").substringBefore("(")
+                drawLabelPill(canvas, selLabel, sx, sy - rSel - LiquidGlass.dpF(context, 10f), selected = true)
+            }
+
+            // 6. 在线车辆实时定位胶囊 + 航向箭头
             buses.forEach { bus ->
-                val (bx, by) = project(bus.lat, bus.lng)
-                val tag = "车 ${bus.shortNo}"
+                val (bx, by) = worldToScreen(lngToWorldX(bus.lng, tileZoom), latToWorldY(bus.lat, tileZoom))
+                // 定位圆点与航向小三角
+                canvas.drawCircle(bx, by, LiquidGlass.dpF(context, 5.5f), busBorderPaint)
+                canvas.drawCircle(bx, by, LiquidGlass.dpF(context, 4.5f), busDotPaint)
+                if (bus.speedKmh >= 3.0 && bus.headingDeg >= 0.0) {
+                    canvas.save()
+                    canvas.rotate(bus.headingDeg.toFloat(), bx, by)
+                    val arrow = Path().apply {
+                        val tip = LiquidGlass.dpF(context, 12f)
+                        val base = LiquidGlass.dpF(context, 6f)
+                        val halfW = LiquidGlass.dpF(context, 4f)
+                        moveTo(bx, by - tip)
+                        lineTo(bx - halfW, by - base)
+                        lineTo(bx + halfW, by - base)
+                        close()
+                    }
+                    canvas.drawPath(arrow, busBgPaint)
+                    canvas.restore()
+                }
+                val tag = "校巴 ${bus.shortNo}"
                 val tw = busTextPaint.measureText(tag) + LiquidGlass.dpF(context, 16f)
                 val th = LiquidGlass.dpF(context, 22f)
-                val rect = RectF(bx - tw / 2f, by - th - LiquidGlass.dpF(context, 4f), bx + tw / 2f, by - LiquidGlass.dpF(context, 4f))
+                val lift = LiquidGlass.dpF(context, 10f)
+                val rect = RectF(bx - tw / 2f, by - lift - th, bx + tw / 2f, by - lift)
                 val rad = th / 2f
                 canvas.drawRoundRect(rect, rad, rad, busBgPaint)
                 canvas.drawRoundRect(rect, rad, rad, busBorderPaint)
@@ -1009,6 +1310,63 @@ class MobilityPlugin : HostPlugin {
                 val textY = rect.centerY() - (fm.ascent + fm.descent) / 2f
                 canvas.drawText(tag, rect.centerX(), textY, busTextPaint)
             }
+
+            // 7. 左下角动态比例尺 + 右下角简洁标识
+            val avgLat = allLats.average()
+            val metersPerWorldPx = (156543.03392 * cos(Math.toRadians(avgLat))) / (1 shl tileZoom)
+            val metersPerScreenPx = metersPerWorldPx / effectiveScale
+            val targetBarPx = LiquidGlass.dpF(context, 56f)
+            val rawMeters = metersPerScreenPx * targetBarPx
+            val niceMeters = when {
+                rawMeters < 75 -> 50
+                rawMeters < 150 -> 100
+                rawMeters < 350 -> 200
+                rawMeters < 750 -> 500
+                else -> 1000
+            }
+            val barPx = (niceMeters / metersPerScreenPx).toFloat().coerceIn(LiquidGlass.dpF(context, 28f), LiquidGlass.dpF(context, 92f))
+            val margin = LiquidGlass.dpF(context, 10f)
+            val barLeft = margin + LiquidGlass.dpF(context, 6f)
+            val barBottom = h - margin - LiquidGlass.dpF(context, 5f)
+            val scaleBg = RectF(
+                margin,
+                barBottom - LiquidGlass.dpF(context, 18f),
+                barLeft + barPx + LiquidGlass.dpF(context, 6f),
+                h - margin,
+            )
+            canvas.drawRoundRect(scaleBg, LiquidGlass.dpF(context, 8f), LiquidGlass.dpF(context, 8f), hudBgPaint)
+            canvas.drawLine(barLeft, barBottom, barLeft + barPx, barBottom, hudLinePaint)
+            canvas.drawLine(barLeft, barBottom - LiquidGlass.dpF(context, 4f), barLeft, barBottom, hudLinePaint)
+            canvas.drawLine(barLeft + barPx, barBottom - LiquidGlass.dpF(context, 4f), barLeft + barPx, barBottom, hudLinePaint)
+            val scaleText = if (niceMeters >= 1000) "${niceMeters / 1000} km" else "$niceMeters m"
+            canvas.drawText(scaleText, barLeft + barPx / 2f, barBottom - LiquidGlass.dpF(context, 5f), hudTextPaint)
+
+            val attrText = "简洁地图 · 实时定位"
+            val attrW = hudTextPaint.measureText(attrText) + LiquidGlass.dpF(context, 12f)
+            val attrH = LiquidGlass.dpF(context, 18f)
+            val attrRect = RectF(w - margin - attrW, h - margin - attrH, w - margin, h - margin)
+            canvas.drawRoundRect(attrRect, LiquidGlass.dpF(context, 8f), LiquidGlass.dpF(context, 8f), hudBgPaint)
+            val afm = hudTextPaint.fontMetrics
+            canvas.drawText(attrText, attrRect.centerX(), attrRect.centerY() - (afm.ascent + afm.descent) / 2f, hudTextPaint)
+        }
+
+        private fun drawLabelPill(canvas: Canvas, text: String, cx: Float, cy: Float, selected: Boolean) {
+            val paint = if (selected) selectedLabelPaint else labelPaint
+            val bg = if (selected) selectedLabelBgPaint else labelBgPaint
+            val padH = LiquidGlass.dpF(context, 6f)
+            val padV = LiquidGlass.dpF(context, 3f)
+            val tw = paint.measureText(text)
+            val fm = paint.fontMetrics
+            val th = fm.descent - fm.ascent
+            val rect = RectF(
+                cx - tw / 2f - padH,
+                cy - th / 2f - padV,
+                cx + tw / 2f + padH,
+                cy + th / 2f + padV,
+            )
+            val r = LiquidGlass.dpF(context, 7f)
+            canvas.drawRoundRect(rect, r, r, bg)
+            canvas.drawText(text, cx, cy - (fm.ascent + fm.descent) / 2f, paint)
         }
     }
 
@@ -1049,5 +1407,58 @@ class MobilityPlugin : HostPlugin {
         private const val KEY_FAV_SUMMARY = "fav_charger_summary"
         private const val KEY_BUS_ROUTE_IDX = "bus_route_idx"
         private const val KEY_BUS_STATION = "bus_station_name"
+        private const val AUTO_REFRESH_MS = 15_000L
+
+        private val tileCache = LruCache<String, Bitmap>(48)
+        private val tileInFlight = Collections.synchronizedSet(mutableSetOf<String>())
+        private val tileExecutor = Executors.newFixedThreadPool(3)
+
+        private fun getOrFetchTile(z: Int, x: Int, y: Int, onLoaded: () -> Unit): Bitmap? {
+            val key = "$z/$x/$y"
+            tileCache.get(key)?.let { if (!it.isRecycled) return it }
+            if (!tileInFlight.add(key)) return null
+            tileExecutor.execute {
+                try {
+                    val bmp = downloadTile(z, x, y)
+                    if (bmp != null) {
+                        tileCache.put(key, bmp)
+                        onLoaded()
+                    }
+                } finally {
+                    tileInFlight.remove(key)
+                }
+            }
+            return null
+        }
+
+        private fun downloadTile(z: Int, x: Int, y: Int): Bitmap? {
+            val hostIdx = ((x + y) and 3) + 1
+            val urls = listOf(
+                // 高德简洁道路底图（GCJ-02 与华农校巴坐标精确对齐，国内秒开）
+                "https://webrd0$hostIdx.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=$x&y=$y&z=$z",
+                // 兜底 OpenStreetMap 瓦片
+                "https://tile.openstreetmap.org/$z/$x/$y.png",
+            )
+            for (url in urls) {
+                val bmp = runCatching {
+                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
+                        setRequestProperty("User-Agent", "OpeningSchool/Android")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                        } else {
+                            null
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrNull()
+                if (bmp != null) return bmp
+            }
+            return null
+        }
     }
 }

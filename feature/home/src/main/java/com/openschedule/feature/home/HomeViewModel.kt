@@ -84,13 +84,16 @@ class HomeViewModel(
     private val _qweatherHost = MutableStateFlow(weatherStore.loadQWeatherHost())
     val qweatherHost: StateFlow<String> = _qweatherHost.asStateFlow()
 
-    private val _qweatherKey = MutableStateFlow(weatherStore.loadQWeatherKey())
-    val qweatherKey: StateFlow<String> = _qweatherKey.asStateFlow()
+    /** 仅暴露用户自定义覆盖的 API Key；内置密钥永不向 UI 回显。 */
+    private val _customQWeatherKey = MutableStateFlow(weatherStore.loadCustomQWeatherKey())
+    val customQWeatherKey: StateFlow<String> = _customQWeatherKey.asStateFlow()
 
-    fun saveQWeatherConfig(host: String, apiKey: String) {
-        weatherStore.saveQWeatherConfig(host, apiKey)
+    val hasBuiltInQWeatherKey: Boolean = weatherStore.hasBuiltInQWeatherKey()
+
+    fun saveQWeatherConfig(host: String, customApiKey: String) {
+        weatherStore.saveQWeatherConfig(host, customApiKey)
         _qweatherHost.value = weatherStore.loadQWeatherHost()
-        _qweatherKey.value = weatherStore.loadQWeatherKey()
+        _customQWeatherKey.value = weatherStore.loadCustomQWeatherKey()
         refreshWeather()
     }
 
@@ -209,7 +212,7 @@ class HomeViewModel(
     private fun fetchWeather(place: WeatherPlace): WeatherUi {
         val errors = mutableListOf<String>()
 
-        val qwKey = _qweatherKey.value.trim()
+        val qwKey = weatherStore.resolveQWeatherKey()
         if (qwKey.isNotBlank()) {
             val hosts = buildList {
                 val custom = _qweatherHost.value.trim()
@@ -263,7 +266,7 @@ class HomeViewModel(
         val loc = String.format(Locale.US, "%.2f,%.2f", place.longitude, place.latitude)
         val headers = mapOf("X-QW-Api-Key" to apiKey)
         val nowBody = httpGetText(
-            "https://$host/v7/weather/now?location=$loc&key=$apiKey",
+            "https://$host/v7/weather/now?location=$loc",
             headers,
         )
         val nowRoot = Json.parseToJsonElement(nowBody).jsonObject
@@ -278,7 +281,7 @@ class HomeViewModel(
 
         val dailyList = runCatching {
             val dBody = httpGetText(
-                "https://$host/v7/weather/3d?location=$loc&key=$apiKey",
+                "https://$host/v7/weather/3d?location=$loc",
                 headers,
             )
             val dRoot = Json.parseToJsonElement(dBody).jsonObject

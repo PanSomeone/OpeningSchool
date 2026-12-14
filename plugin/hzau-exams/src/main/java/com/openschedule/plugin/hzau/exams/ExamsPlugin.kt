@@ -57,10 +57,14 @@ class ExamsPlugin : HostPlugin {
 
     private fun emitAddExamToTimetable(e: HzauParsers.ExamEntry) {
         if (e.dateStr.isBlank() || e.startTime.isBlank()) return
+        val cleanCourse = e.courseName.trim()
+            .removePrefix("【考试】")
+            .removePrefix("[考试]")
+            .trim()
         val payload = JSONObject()
-            .put("name", "${e.courseName}（${e.examType.ifBlank { "考试" }}）")
+            .put("name", "【考试】$cleanCourse")
             .put("location", listOf(e.room, if (e.seat.isNotBlank()) "座${e.seat}" else "").filter { it.isNotBlank() }.joinToString(" "))
-            .put("teacher", e.examType)
+            .put("teacher", e.examType.ifBlank { "考试" })
             .put("note", "考试时间 ${e.rawTime}")
             .put("date", e.dateStr)
             .put("startTime", e.startTime)

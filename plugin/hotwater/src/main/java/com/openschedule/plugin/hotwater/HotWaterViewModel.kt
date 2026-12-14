@@ -174,7 +174,9 @@ internal class HotWaterViewModel(
                 is Outcome.Failure -> {
                     val message = result.error.toChinese()
                     _state.update { it.copy(isAuthBusy = false, authError = message) }
-                    if (result.error is AppError.Server) refreshCaptcha(reason = message)
+                    if (result.error is AppError.Server || result.error is AppError.Refused) {
+                        refreshCaptcha(reason = message)
+                    }
                 }
             }
         }

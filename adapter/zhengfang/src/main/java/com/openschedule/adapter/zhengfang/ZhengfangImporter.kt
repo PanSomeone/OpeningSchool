@@ -88,10 +88,7 @@ class ZhengfangImporter : TimetableImporter {
         val parsed = fetched.timetable
 
         val maxWeek = parsed.courses.flatMap { it.weeks }.maxOrNull() ?: 0
-        val totalWeeks = when {
-            maxWeek <= 0 -> Timetable.DEFAULT_TOTAL_WEEKS
-            else -> maxWeek.coerceIn(14, 30)
-        }
+        val totalWeeks = maxOf(Timetable.DEFAULT_TOTAL_WEEKS, maxWeek).coerceAtMost(30)
 
         val periods = ensurePeriods(parsed.maxPeriod)
         if (parsed.maxPeriod > Timetable.defaultPeriods().size) {

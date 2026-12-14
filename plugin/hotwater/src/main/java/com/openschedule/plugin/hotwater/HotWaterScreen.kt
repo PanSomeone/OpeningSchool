@@ -152,7 +152,7 @@ private fun LoginPanel(state: HotWaterUiState, viewModel: HotWaterViewModel) {
 
         Button(
             onClick = viewModel::sendSmsCode,
-            enabled = state.canSendSms,
+            enabled = if (state.isSmsSent) state.canResendSms else state.canSendSms,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp),

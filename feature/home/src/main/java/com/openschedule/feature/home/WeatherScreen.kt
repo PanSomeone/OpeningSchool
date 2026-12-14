@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,7 +71,8 @@ fun WeatherScreen(
     val places by viewModel.places.collectAsStateWithLifecycle()
     val active by viewModel.activePlace.collectAsStateWithLifecycle()
     val qweatherHost by viewModel.qweatherHost.collectAsStateWithLifecycle()
-    val qweatherKey by viewModel.qweatherKey.collectAsStateWithLifecycle()
+    val customQWeatherKey by viewModel.customQWeatherKey.collectAsStateWithLifecycle()
+    val hasBuiltInQWeatherKey = viewModel.hasBuiltInQWeatherKey
     var showAdd by remember { mutableStateOf(false) }
     var showSourceConfig by remember { mutableStateOf(false) }
 
@@ -260,7 +262,7 @@ fun WeatherScreen(
                 )
             }
             Text(
-                text = "天气数据：${current.source.ifBlank { "和风天气" }}（点右上角可配置和风 API Host）",
+                text = current.source.ifBlank { "和风天气" },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 10.dp, start = 4.dp),
@@ -271,14 +273,18 @@ fun WeatherScreen(
 
     if (showSourceConfig) {
         var hostInput by remember(qweatherHost) { mutableStateOf(qweatherHost) }
-        var keyInput by remember(qweatherKey) { mutableStateOf(qweatherKey) }
+        var keyInput by remember(customQWeatherKey) { mutableStateOf(customQWeatherKey) }
         AlertDialog(
             onDismissRequest = { showSourceConfig = false },
             title = { Text("和风天气数据源设置") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "优先使用和风天气（已预置 API Key），新版和风账号需在控制台 → 设置中查看专属 API Host（如 xxxx.re.qweatherapi.com）；未配置或异常时自动切回国内气象源。",
+                        text = if (hasBuiltInQWeatherKey) {
+                            "优先使用和风天气（默认密钥已安全内置，不在此明文显示）。新版和风账号可填写专属 API Host（如 xxxx.re.qweatherapi.com），留空或异常时自动切回国内气象源。"
+                        } else {
+                            "填写你自己的和风 API Host 与 API Key 后将优先使用和风天气，未配置或异常时自动使用国内气象源。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -293,7 +299,17 @@ fun WeatherScreen(
                     OutlinedTextField(
                         value = keyInput,
                         onValueChange = { keyInput = it },
-                        label = { Text("和风 API Key") },
+                        label = { Text("自定义和风 API Key（可选）") },
+                        placeholder = {
+                            Text(
+                                if (hasBuiltInQWeatherKey) {
+                                    "留空即使用已内置默认密钥"
+                                } else {
+                                    "输入你的和风 API Key"
+                                },
+                            )
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

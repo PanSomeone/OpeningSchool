@@ -1,10 +1,10 @@
 {
-  "version": "1.2.3",
-  "title": "开源大学 1.2.3",
-  "notes": "1.2.3 更新要点：\n- 修复热水登录报错「请升级最新版应用」（升级客户端版本至 3.1.11 并内置版本/作用域自动回退重试）\n- 首页小组件拖动全面升级：支持阻尼碰撞反馈与顺延挤下排版（死区防抖 + 悬停触发，移开自动回弹，防误触且丝滑跟手）\n- 天气优先接入和风天气（支持配置专属 API Host）并内置国内高速气象备用源\n- 课表支持华农统一账号一键直连导入（免打开浏览器手选）；电费与桌面小组件统一显示人民币余额（¥）\n- 校巴插件升级全原生实时校巴视图（含本机 ETA 估算、可缩放点击交互线路图与距站距离）；插件市场支持一键安装、一键升级全部与一键卸载",
+  "version": "1.2.4",
+  "title": "开源大学 1.2.4",
+  "notes": "1.2.4 更新要点：\n- 新增可随时跳过的新手引导流程（功能介绍、校园账号登录、云端插件按需下载，设置中可随时重看）\n- 校巴插件升级为简洁原生实时地图（支持缩放拖动、方向指示、动态比例尺与自动刷新）\n- 桌面小组件全新升级为彩色课条卡片样式，并新增 4×4「本周课表网格」小组件\n- 课表一键导入统一默认保留完整 20 周（含考试周）；考试导入课表自动前置「【考试】」醒目标记\n- 课表切换至非本周时新增高亮视觉与一键回本周快捷图标\n- 修复了已知 bug",
   "pageUrl": "https://gitee.com/PanSomeone/OpeningSchool/releases",
-  "apkUrl": "https://gitee.com/PanSomeone/OpeningSchool/raw/main/releases/OpeningSchool-1.2.3.apk",
-  "fallbackApkUrl": "https://github.com/PanSomeone/OpeningSchool/releases/download/v1.2.3/OpeningSchool-1.2.3.apk",
-  "sha256": "5caa70e2cbd7ec50818ff57ae3e778cdc941b4d57433390a7470c34d79ecec52",
-  "sizeBytes": 4348683
+  "apkUrl": "https://gitee.com/PanSomeone/OpeningSchool/raw/main/releases/OpeningSchool-1.2.4.apk",
+  "fallbackApkUrl": "https://github.com/PanSomeone/OpeningSchool/releases/download/v1.2.4/OpeningSchool-1.2.4.apk",
+  "sha256": "91f78306ef493d702a75ce4f5b4ecaca357424d4d3847eeb0958fd1436492aec",
+  "sizeBytes": 4373063
 }

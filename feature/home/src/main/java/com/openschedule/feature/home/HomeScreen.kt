@@ -395,14 +395,6 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 4.dp, top = 4.dp),
                 )
-                if (editMode && homeStyle == AppSettings.HOME_STYLE_WIDGETS) {
-                    Text(
-                        text = "直接拖动换位，点空白格添加；右上角改大小",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-                    )
-                }
                 Spacer(Modifier.height(10.dp))
 
                 when (homeStyle) {

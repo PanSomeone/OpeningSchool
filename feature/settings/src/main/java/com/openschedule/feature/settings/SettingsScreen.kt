@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChevronRight
@@ -113,6 +114,7 @@ fun SettingsScreen(
     updateViewModel: UpdateViewModel,
     campusAccountStore: CampusAccountStore? = null,
     onCampusAccountChanged: () -> Unit = {},
+    onReplayOnboarding: () -> Unit = {},
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
@@ -358,7 +360,7 @@ fun SettingsScreen(
                 }
                 }
 
-            SectionTitle("公告")
+            SectionTitle("公告与引导")
             SettingsCard {
                 AboutRow(
                     icon = Icons.Filled.Campaign,
@@ -369,6 +371,13 @@ fun SettingsScreen(
                         else -> "暂无"
                     },
                     onClick = { showAnnouncements = true },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                AboutRow(
+                    icon = Icons.Filled.AutoAwesome,
+                    title = "新手引导",
+                    value = "功能介绍与初始化",
+                    onClick = onReplayOnboarding,
                 )
             }
 
@@ -1163,6 +1172,11 @@ private val DESKTOP_WIDGET_ITEMS = listOf(
         title = "今明两日课表",
         size = "4×2",
         providerClassName = "com.openschedule.app.widget.TwoDayScheduleWidgetProvider",
+    ),
+    WidgetCatalogItem(
+        title = "本周课表网格",
+        size = "4×4",
+        providerClassName = "com.openschedule.app.widget.WeeklyGridWidgetProvider",
     ),
     WidgetCatalogItem(
         title = "垂直全天课表",

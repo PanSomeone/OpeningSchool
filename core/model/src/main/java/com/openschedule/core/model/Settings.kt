@@ -54,6 +54,8 @@ data class AppSettings(
     val courseCardStyle: String = CARD_STYLE_GLASS,
     /** Home page layout mode: widgets | launcher | dial | compact. */
     val homeStyle: String = HOME_STYLE_WIDGETS,
+    /** Whether the first-launch onboarding walkthrough has been finished or skipped. */
+    val onboardingCompleted: Boolean = false,
 ) {
     companion object {
         const val MIN_CELL_HEIGHT = 44

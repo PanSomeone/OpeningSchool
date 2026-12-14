@@ -1,5 +1,6 @@
 package com.openschedule.plugin.hotwater
 
+import com.openschedule.core.data.AppLog
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,6 +48,11 @@ internal class HotWaterRepository(
         )
         runCatching { mapAction(gateway.sendSmsCode(body)) }
             .getOrElse(::mapThrown)
+            .also { outcome ->
+                if (outcome is Outcome.Failure) {
+                    AppLog.w("HotWater", "发送短信验证码失败: ${outcome.error}")
+                }
+            }
     }
 
     suspend fun login(phone: String, smsCode: String): Outcome<Account> =
@@ -61,7 +67,10 @@ internal class HotWaterRepository(
                 .let { outcome ->
                     when (outcome) {
                         is Outcome.Success -> outcome.value.al?.token.orEmpty()
-                        is Outcome.Failure -> return@withContext outcome
+                        is Outcome.Failure -> {
+                            AppLog.w("HotWater", "短信登录失败: ${outcome.error}")
+                            return@withContext outcome
+                        }
                     }
                 }
             if (token.isBlank()) {
@@ -229,28 +238,34 @@ internal class HotWaterRepository(
 
 // ------------------------------------------------------------------- mapping
 
-private fun <T : Any> map(response: Response<out Envelope<T>>): Outcome<T> {
-    envelopeError(response)?.let { return Outcome.Failure(it) }
+internal fun <T : Any> map(
+    response: Response<out Envelope<T>>,
+    mapDeviceRefusals: Boolean = false,
+): Outcome<T> {
+    envelopeError(response, mapDeviceRefusals = mapDeviceRefusals)?.let { return Outcome.Failure(it) }
     val data = response.body()?.data
         ?: return Outcome.Failure(AppError.Unexpected("响应缺少 data 字段"))
     return Outcome.Success(data)
 }
 
-private fun mapAction(response: Response<out Envelope<*>>): Outcome<Unit> {
-    envelopeError(response)?.let { return Outcome.Failure(it) }
+internal fun mapAction(
+    response: Response<out Envelope<*>>,
+    mapDeviceRefusals: Boolean = false,
+): Outcome<Unit> {
+    envelopeError(response, mapDeviceRefusals = mapDeviceRefusals)?.let { return Outcome.Failure(it) }
     return Outcome.Success(Unit)
 }
 
 /** Opening tolerates "already open": the state the request wanted is the state. */
-private fun mapStartAction(response: Response<out Envelope<*>>): Outcome<Unit> {
-    val error = envelopeError(response)
+internal fun mapStartAction(response: Response<out Envelope<*>>): Outcome<Unit> {
+    val error = envelopeError(response, mapDeviceRefusals = true)
     if (error != null && !isAlreadyOpen(error)) return Outcome.Failure(error)
     return Outcome.Success(Unit)
 }
 
 /** Closing tolerates only `-2`, which means the valve is shut but a session needs settling. */
-private fun mapCloseAction(response: Response<out Envelope<*>>): Outcome<CloseResult> {
-    val error = envelopeError(response)
+internal fun mapCloseAction(response: Response<out Envelope<*>>): Outcome<CloseResult> {
+    val error = envelopeError(response, mapDeviceRefusals = true)
     val settled = error is AppError.Refused && error.code == ApiConstants.CODE_SETTLE_ON_DEVICE
     if (error != null && !settled) return Outcome.Failure(error)
     return Outcome.Success(CloseResult(settleRequired = settled))
@@ -285,7 +300,10 @@ private fun toAppError(throwable: Throwable): AppError = when (throwable) {
     else -> AppError.Unexpected(throwable.message?.take(160))
 }
 
-private fun envelopeError(response: Response<out Envelope<Any?>>): AppError? {
+internal fun envelopeError(
+    response: Response<out Envelope<Any?>>,
+    mapDeviceRefusals: Boolean = false,
+): AppError? {
     if (!response.isSuccessful) {
         if (response.code() == 401) return AppError.Unauthorized
         val raw = runCatching { response.errorBody()?.string() }.getOrNull()
@@ -304,12 +322,15 @@ private fun envelopeError(response: Response<out Envelope<Any?>>): AppError? {
     if (envelope.isSessionExpired) return AppError.Unauthorized
     if (envelope.isRateLimited) return AppError.RateLimited
 
-    val known = KNOWN_REFUSALS[envelope.code]
-    return if (known != null) {
-        AppError.Refused(envelope.code, known)
-    } else {
-        AppError.Server(envelope.code, envelope.message)
+    // 设备相关业务码（如 -2 表示上次未结算）仅在开关水接口生效；
+    // 登录 / 短信验证码等认证接口的 -2（如「图片验证码错误」）必须透传服务器真实提示。
+    if (mapDeviceRefusals) {
+        val known = DEVICE_REFUSALS[envelope.code]
+        if (known != null) {
+            return AppError.Refused(envelope.code, known)
+        }
     }
+    return AppError.Server(envelope.code, envelope.message)
 }
 
 private fun isAlreadyOpen(error: AppError): Boolean {
@@ -323,7 +344,7 @@ private fun isAlreadyOpen(error: AppError): Boolean {
     return message.contains("设备") || message.contains("already")
 }
 
-private val KNOWN_REFUSALS: Map<Int, String> = mapOf(
+private val DEVICE_REFUSALS: Map<Int, String> = mapOf(
     ApiConstants.CODE_PAYMENT_REQUIRED to "余额不足或这一单还没付钱。",
     ApiConstants.CODE_ARREARS to "这个账号欠费了。",
     ApiConstants.CODE_NO_AGREEMENT to "还没有签约自动扣费。",

@@ -389,12 +389,21 @@ internal fun TimetableCourseCard(
 ) {
     val colors = LocalCourseColors.current
     val isDark = LocalIsDarkTheme.current
-    val palette = colors[normalizedColor(colorIndex)]
+    val isExam = name.startsWith("【考试】") || name.startsWith("[考试]")
+    val palette = colors[normalizedColor(if (isExam) 13 else colorIndex)]
     val parsedCustom = customColor?.let { Color(it.toInt()) }
-    val rawBg = parsedCustom ?: palette.container
+    val rawBg = parsedCustom ?: if (isExam) {
+        if (isDark) Color(0xFF641E28) else Color(0xFFFFD6DC)
+    } else {
+        palette.container
+    }
     val rawFg = parsedCustom?.let {
         if (it.luminance() > 0.5f) Color(0xFF14161A) else Color.White
-    } ?: palette.onContainer
+    } ?: if (isExam) {
+        if (isDark) Color(0xFFFFE4E8) else Color(0xFF881326)
+    } else {
+        palette.onContainer
+    }
 
     val effectiveAlpha = if (isCurrentWeek) cardOpacity else (cardOpacity * 0.42f)
     val containerColor = when {
@@ -410,6 +419,7 @@ internal fun TimetableCourseCard(
     }
     val border = when {
         !isCurrentWeek -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+        isExam -> BorderStroke(1.6.dp, if (isDark) Color(0xFFFF6B7A) else Color(0xFFDC2626))
         cardStyle == AppSettings.CARD_STYLE_OUTLINE ->
             BorderStroke(1.4.dp, rawBg.copy(alpha = 0.9f))
         cardStyle == AppSettings.CARD_STYLE_GLASS ->
@@ -432,7 +442,7 @@ internal fun TimetableCourseCard(
                 text = if (isCurrentWeek) name else "[非本周] $name",
                 fontSize = (11f * textScale).sp,
                 lineHeight = (12.5f * textScale).sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = if (isExam) FontWeight.Bold else FontWeight.SemiBold,
                 maxLines = if (periodSpan >= 2) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
             )

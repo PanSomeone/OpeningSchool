@@ -107,17 +107,18 @@ private class ClientHeaderInterceptor : Interceptor {
             } else {
                 ApiConstants.APPLICATION_TYPE_ACCOUNT
             }
+            // 先保持同一 ApplicationType 尝试更高版本号，避免登录接口跨作用域导致验证码不匹配
             val fallbacks = listOf(
+                Triple(
+                    ApiConstants.FALLBACK_USER_AGENT,
+                    ApiConstants.FALLBACK_VERSION_CODE,
+                    primaryType,
+                ),
                 Triple(USER_AGENT, ApiConstants.APP_VERSION_CODE, altType),
                 Triple(
                     ApiConstants.FALLBACK_USER_AGENT,
                     ApiConstants.FALLBACK_VERSION_CODE,
-                    ApiConstants.APPLICATION_TYPE_ACCOUNT,
-                ),
-                Triple(
-                    ApiConstants.FALLBACK_USER_AGENT,
-                    ApiConstants.FALLBACK_VERSION_CODE,
-                    ApiConstants.APPLICATION_TYPE_DEVICE,
+                    altType,
                 ),
             )
             for ((ua, ver, appType) in fallbacks) {

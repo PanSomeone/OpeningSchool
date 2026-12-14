@@ -618,10 +618,67 @@ class HzauCasSession {
     }
 
     fun fetchHealthTables(title: String, year: String = ""): List<List<List<String>>> {
-        request("GET", "https://cas-paas.hzau.edu.cn/cas/login?service=${HzauHttp.encode("https://tygl.hzau.edu.cn/")}")
+        val (ssoUrl, _) = request(
+            "GET",
+            "https://cas-paas.hzau.edu.cn/cas/login?service=${HzauHttp.encode("https://tygl.hzau.edu.cn/")}",
+        )
+        if (ssoUrl.contains("/cas/login") || ssoUrl.contains("logout")) {
+            throw HzauApiException("健康云登录会话已失效，请稍后重试")
+        }
         val suffix = if (year.isNotBlank()) "&year=${HzauHttp.encode(year)}" else ""
-        val (_, html) = request("GET", "https://tygl.hzau.edu.cn/main.php?module=stu&title=$title$suffix")
+        val (finalUrl, html) = request("GET", "https://tygl.hzau.edu.cn/main.php?module=stu&title=$title$suffix")
+        if (finalUrl.contains("/cas/login") || finalUrl.contains("logout")) {
+            throw HzauApiException("健康云会话被抢占，请稍后重试")
+        }
         return HtmlTables.parse(html)
+    }
+
+    companion object {
+        private val casLock = Any()
+        private var cachedUser: String = ""
+        private var cachedPwdHash: Int = 0
+        private var cachedAtMs: Long = 0L
+        private var cachedSession: HzauCasSession? = null
+        private const val SESSION_TTL_MS = 4 * 60 * 1000L
+
+        /**
+         * 串行化访问华农健康云（tygl.hzau.edu.cn）：
+         * 1. 加锁避免多次点击或切页并发触发 CAS 互踢（跳回 logout）
+         * 2. 复用 4 分钟内有效 CAS 会话，减少重复登录
+         * 3. 若会话失效导致跳回登录页，自动清会话重登重试一次
+         */
+        fun fetchHealthTablesSafe(
+            username: String,
+            password: String,
+            title: String,
+            year: String = "",
+        ): List<List<List<String>>> = synchronized(casLock) {
+            val pwdHash = password.hashCode()
+            val now = System.currentTimeMillis()
+            var session = cachedSession?.takeIf {
+                it.loggedIn &&
+                    cachedUser == username &&
+                    cachedPwdHash == pwdHash &&
+                    (now - cachedAtMs) < SESSION_TTL_MS
+            }
+            if (session == null) {
+                session = HzauCasSession().also { it.login(username, password) }
+                cachedUser = username
+                cachedPwdHash = pwdHash
+                cachedAtMs = System.currentTimeMillis()
+                cachedSession = session
+            }
+            try {
+                session.fetchHealthTables(title, year)
+            } catch (_: Exception) {
+                val fresh = HzauCasSession().also { it.login(username, password) }
+                cachedUser = username
+                cachedPwdHash = pwdHash
+                cachedAtMs = System.currentTimeMillis()
+                cachedSession = fresh
+                fresh.fetchHealthTables(title, year)
+            }
+        }
     }
 
     fun fetchNetworkTables(): List<List<List<String>>> {

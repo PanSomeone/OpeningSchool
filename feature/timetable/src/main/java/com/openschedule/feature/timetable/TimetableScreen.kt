@@ -1,6 +1,15 @@
 package com.openschedule.feature.timetable
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -16,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,6 +35,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -140,13 +151,25 @@ fun TimetableScreen(
                 onSettings = onOpenSettings,
             )
 
+            val todayWeek = remember(timetable.semesterStart, timetable.totalWeeks) {
+                WeekMath.currentWeek(
+                    today = LocalDate.now(),
+                    semesterStart = WeekMath.parseDate(timetable.semesterStart),
+                    totalWeeks = timetable.totalWeeks,
+                )
+            }
+
             WeekStrip(
                 week = week,
+                currentWeek = todayWeek,
                 totalWeeks = timetable.totalWeeks,
                 semesterStart = timetable.semesterStart,
                 weekStartDay = settings.weekStartDay,
                 onSelect = viewModel::setWeek,
-                onToday = viewModel::goToCurrentWeek,
+                onToday = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    viewModel.goToCurrentWeek()
+                },
                 onStartDateChange = viewModel::saveSemesterStart,
             )
 
@@ -211,7 +234,7 @@ fun TimetableScreen(
                         EmptyState(
                             icon = Icons.Filled.CalendarMonth,
                             title = "还没有课程",
-                            hint = "点空白格添加，或从教务系统导入",
+                            hint = "",
                             action = {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -422,6 +445,7 @@ private fun TimetableHeader(
 @Composable
 private fun WeekStrip(
     week: Int,
+    currentWeek: Int,
     totalWeeks: Int,
     semesterStart: String,
     weekStartDay: Int,
@@ -431,6 +455,25 @@ private fun WeekStrip(
 ) {
     var pickerOpen by remember { mutableStateOf(false) }
     var startPickerOpen by remember { mutableStateOf(false) }
+    val isOtherWeek = week != currentWeek
+    val pillBg by animateColorAsState(
+        targetValue = if (isOtherWeek) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(220),
+        label = "weekPillBg",
+    )
+    val pillFg by animateColorAsState(
+        targetValue = if (isOtherWeek) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = tween(220),
+        label = "weekPillFg",
+    )
     val startDate = WeekMath.parseDate(semesterStart)
     val rangeStart = startDate?.let { WeekMath.dateOfWeekDay(it, week, 1, weekStartDay) }
     val rangeEnd = startDate?.let { WeekMath.dateOfWeekDay(it, week, 7, weekStartDay) }
@@ -449,41 +492,75 @@ private fun WeekStrip(
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 1.dp,
+            color = pillBg,
+            border = if (isOtherWeek) {
+                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.72f))
+            } else {
+                null
+            },
+            tonalElevation = if (isOtherWeek) 3.dp else 1.dp,
+            shadowElevation = if (isOtherWeek) 2.dp else 0.dp,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = { if (week > 1) onSelect(week - 1) },
                     enabled = week > 1,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(38.dp),
                 ) {
                     Icon(
                         Icons.Filled.ChevronLeft,
                         contentDescription = "上一周",
+                        tint = if (week > 1) pillFg else pillFg.copy(alpha = 0.35f),
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                Text(
-                    text = "第 $week 周",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .combinedClickable(
                             onClick = { pickerOpen = true },
                             onDoubleClick = onToday,
                         )
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                )
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = "第 $week 周",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (isOtherWeek) FontWeight.Bold else FontWeight.Medium,
+                        color = pillFg,
+                        textAlign = TextAlign.Center,
+                    )
+                    AnimatedVisibility(
+                        visible = isOtherWeek,
+                        enter = scaleIn(tween(200)) + fadeIn(tween(180)),
+                        exit = scaleOut(tween(160)) + fadeOut(tween(140)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                .clickable(onClick = onToday),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Replay,
+                                contentDescription = "返回本周",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
                 IconButton(
                     onClick = { if (week < totalWeeks) onSelect(week + 1) },
                     enabled = week < totalWeeks,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(38.dp),
                 ) {
                     Icon(
                         Icons.Filled.ChevronRight,
                         contentDescription = "下一周",
+                        tint = if (week < totalWeeks) pillFg else pillFg.copy(alpha = 0.35f),
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -535,19 +612,15 @@ private fun WeekStrip(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = rangeLabel.takeIf { it.isNotBlank() }
-                            ?.let { "本周 $it" }
-                            ?: "设置后才能显示实际日期",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (startDate == null) {
-                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (rangeLabel.isNotBlank()) {
+                        Text(
+                            text = rangeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (startDate == null) {
                     Icon(
@@ -605,12 +678,18 @@ private fun WeekStrip(
                     ) {
                         (1..totalWeeks).forEach { value ->
                             val selected = value == week
+                            val isCurrent = value == currentWeek
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primaryContainer
+                                shape = RoundedCornerShape(10.dp),
+                                color = when {
+                                    selected -> MaterialTheme.colorScheme.primary
+                                    isCurrent -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                border = if (isCurrent && !selected) {
+                                    BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
+                                    null
                                 },
                                 modifier = Modifier
                                     .size(width = 44.dp, height = 36.dp)
@@ -623,26 +702,31 @@ private fun WeekStrip(
                                     Text(
                                         text = value.toString(),
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        fontWeight = if (selected || isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        color = when {
+                                            selected -> MaterialTheme.colorScheme.onPrimary
+                                            isCurrent -> MaterialTheme.colorScheme.onPrimaryContainer
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                                         },
                                     )
                                 }
                             }
                         }
                     }
-                    Text(
-                        text = "左右滑动切换周次 · 双击周次回到本周",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { pickerOpen = false }) { Text("关闭") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (isOtherWeek) {
+                        TextButton(
+                            onClick = {
+                                onToday()
+                                pickerOpen = false
+                            },
+                        ) { Text("本周") }
+                    }
+                    TextButton(onClick = { pickerOpen = false }) { Text("关闭") }
+                }
             },
         )
     }

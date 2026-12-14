@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">开源大学</string>
+    <string name="widget_weekly_grid_desc">本周完整课表网格</string>
 </resources>

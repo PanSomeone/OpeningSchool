@@ -37,8 +37,10 @@ internal object ApiConstants {
     const val APPLICATION_TYPE_ACCOUNT = "1,5"
 
     fun applicationTypeFor(path: String): String = when (path) {
-        PATH_CAPTCHA, PATH_SMS_CODE -> APPLICATION_TYPE_DEVICE
-        PATH_LOGIN, PATH_DEVICE_START, PATH_DEVICE_END -> APPLICATION_TYPE_ACCOUNT
+        // 验证码、发短信与登录必须处于同一 ApplicationType 作用域（1,1），
+        // 否则服务端按不同应用类型查不到刚下发的短信验证码，会误报「短信验证码错误」。
+        PATH_CAPTCHA, PATH_SMS_CODE, PATH_LOGIN -> APPLICATION_TYPE_DEVICE
+        PATH_DEVICE_START, PATH_DEVICE_END -> APPLICATION_TYPE_ACCOUNT
         else -> APPLICATION_TYPE_DEVICE
     }
 

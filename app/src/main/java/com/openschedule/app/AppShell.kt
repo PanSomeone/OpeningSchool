@@ -105,6 +105,7 @@ import com.openschedule.feature.home.HomeShortcut
 import com.openschedule.feature.home.HomeViewModel
 import com.openschedule.feature.home.HomeWidgetSpec
 import com.openschedule.feature.plugins.BuiltInPluginUi
+import com.openschedule.feature.plugins.PluginMarketViewModel
 import com.openschedule.feature.plugins.PluginsScreen
 import com.openschedule.feature.plugins.PluginsViewModel
 import com.openschedule.feature.settings.AnnouncementDialog
@@ -149,20 +150,22 @@ fun AppShell(graph: AppGraph) {
     var updateDialogDismissed by rememberSaveable(availableUpdate?.version) { mutableStateOf(false) }
     var autoUpdateDialogOpen by rememberSaveable { mutableStateOf(false) }
     var autoAnnouncementChecked by rememberSaveable { mutableStateOf(false) }
+    var onboardingReplayOpen by rememberSaveable { mutableStateOf(false) }
+    val showOnboarding = !settings.onboardingCompleted || onboardingReplayOpen
 
     LaunchedEffect(Unit) {
         graph.announcementStore.refresh()
         updateViewModel.autoCheck()
     }
 
-    LaunchedEffect(showUpdateDot, updateDialogDismissed) {
-        if (showUpdateDot && !updateDialogDismissed) {
+    LaunchedEffect(showUpdateDot, updateDialogDismissed, showOnboarding) {
+        if (!showOnboarding && showUpdateDot && !updateDialogDismissed) {
             autoUpdateDialogOpen = true
         }
     }
 
-    LaunchedEffect(announcements, announcementReadIds, autoUpdateDialogOpen) {
-        if (!autoAnnouncementChecked && !autoUpdateDialogOpen && announcementToShow == null) {
+    LaunchedEffect(announcements, announcementReadIds, autoUpdateDialogOpen, showOnboarding) {
+        if (!showOnboarding && !autoAnnouncementChecked && !autoUpdateDialogOpen && announcementToShow == null) {
             val unreadPinned = announcements.firstOrNull { it.pinned && it.id !in announcementReadIds }
             if (unreadPinned != null) {
                 announcementToShow = unreadPinned
@@ -536,6 +539,7 @@ fun AppShell(graph: AppGraph) {
                     onCampusAccountChanged = {
                         graph.nativePlugins.emitHostEvent(CampusAccountStore.EVENT_ACCOUNT_UPDATED)
                     },
+                    onReplayOnboarding = { onboardingReplayOpen = true },
                 )
             },
         ),
@@ -732,6 +736,37 @@ fun AppShell(graph: AppGraph) {
                     .navigationBarsPadding()
                     .padding(bottom = 10.dp),
             )
+            }
+
+            if (showOnboarding) {
+                val onboardingMarketVm = rememberedViewModel(
+                    PluginMarketViewModel::class.java,
+                    "onboarding_market",
+                ) {
+                    PluginMarketViewModel(context.applicationContext, graph.moduleStore)
+                }
+                LaunchedEffect(onboardingMarketVm) {
+                    onboardingMarketVm.onModulesChanged = {
+                        graph.nativePlugins.refresh()
+                        WidgetUpdater.refreshAll(context)
+                    }
+                    onboardingMarketVm.refreshInstalled()
+                }
+                OnboardingScreen(
+                    campusAccountStore = graph.campusAccountStore,
+                    marketViewModel = onboardingMarketVm,
+                    onCampusAccountChanged = {
+                        graph.nativePlugins.emitHostEvent(CampusAccountStore.EVENT_ACCOUNT_UPDATED)
+                    },
+                    onFinish = {
+                        onboardingReplayOpen = false
+                        if (!settings.onboardingCompleted) {
+                            graph.settingsStore.update { it.copy(onboardingCompleted = true) }
+                        }
+                        graph.nativePlugins.refresh()
+                        WidgetUpdater.refreshAll(context)
+                    },
+                )
             }
         }
     }
@@ -1302,8 +1337,8 @@ private fun addCourseFromPlugin(
     store: com.openschedule.core.data.TimetableStore,
 ): String {
     val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return "无效的日程数据"
-    val rawName = obj.optString("name").trim()
-    if (rawName.isBlank()) return "缺少日程名称"
+    val incomingName = obj.optString("name").trim()
+    if (incomingName.isBlank()) return "缺少日程名称"
     val dateStr = obj.optString("date").trim()
     val startStr = obj.optString("startTime").trim()
     val endStr = obj.optString("endTime").trim()
@@ -1311,14 +1346,32 @@ private fun addCourseFromPlugin(
     val teacher = obj.optString("teacher").trim()
     val note = obj.optString("note").trim()
 
+    val isExam = incomingName.contains("考") || teacher.contains("考") || note.contains("考试")
+    val rawName = if (isExam) {
+        val stripped = incomingName
+            .removePrefix("【考试】")
+            .removePrefix("[考试]")
+            .replace(Regex("[（(][^）)]*考[^）)]*[）)]\\s*$"), "")
+            .trim()
+        "【考试】${stripped.ifBlank { incomingName }}"
+    } else {
+        incomingName
+    }
+
     val timetable = store.active
     val examDate = runCatching { LocalDate.parse(dateStr) }.getOrNull()
     val day = examDate?.dayOfWeek?.value ?: 1
+    var targetTotalWeeks = timetable.totalWeeks
     val weeks = if (examDate != null && timetable.semesterStart.isNotBlank()) {
         val semStart = runCatching { LocalDate.parse(timetable.semesterStart) }.getOrNull()
         if (semStart != null && !examDate.isBefore(semStart)) {
             val w = (ChronoUnit.DAYS.between(semStart, examDate) / 7).toInt() + 1
-            if (w in 1..timetable.totalWeeks) setOf(w) else emptySet()
+            if (w in 1..30) {
+                if (w > targetTotalWeeks) targetTotalWeeks = maxOf(20, w).coerceAtMost(30)
+                setOf(w)
+            } else {
+                emptySet()
+            }
         } else {
             emptySet()
         }
@@ -1344,10 +1397,10 @@ private fun addCourseFromPlugin(
         startPeriod = startPeriod,
         endPeriod = endPeriod,
         weeks = weeks,
-        color = 14,
+        color = if (isExam) 13 else 14,
         note = note,
     )
-    store.update { it.copy(courses = it.courses + course) }
+    store.update { it.copy(totalWeeks = maxOf(it.totalWeeks, targetTotalWeeks), courses = it.courses + course) }
     val weekHint = if (weeks.isNotEmpty()) "第${weeks.first()}周 " else ""
     return "已加入课表：$rawName（${weekHint}第$startPeriod-${endPeriod}节）"
 }
@@ -1415,12 +1468,12 @@ private fun mergeCalendarIntoTimetable(
         val endTime = ev.optString("endTime").trim()
 
         val (prefix, colorIdx, noteTag) = when (category) {
-            "HOLIDAY" -> Triple("[放假] ", 13, "校历同步·放假")
-            "EXAM" -> Triple("[考试] ", 2, "校历同步·考试")
+            "HOLIDAY" -> Triple("[放假] ", 1, "校历同步·放假")
+            "EXAM" -> Triple("【考试】", 13, "校历同步·考试")
             "TEACHING" -> Triple("[校历] ", 5, "校历同步")
             else -> Triple("[校历] ", 0, "校历同步")
         }
-        val keyBase = if (title.startsWith("[")) title else "$prefix$title"
+        val keyBase = if (title.startsWith("[") || title.startsWith("【")) title else "$prefix$title"
         val loc = detail.ifBlank { "校历安排" }
         val (pStart, pEnd) = if (startTime.isNotBlank()) {
             matchPeriods(active, startTime, endTime)
