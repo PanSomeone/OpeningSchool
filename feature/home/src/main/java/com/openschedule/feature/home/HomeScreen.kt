@@ -1,6 +1,9 @@
 package com.openschedule.feature.home
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
@@ -60,11 +63,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +82,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,6 +96,7 @@ import com.openschedule.core.model.AppSettings
 import com.openschedule.core.model.Course
 import com.openschedule.core.model.CourseSlot
 import com.openschedule.core.model.HomeLayout
+import com.openschedule.core.model.HomeLayoutReflow
 import com.openschedule.core.model.HomeWidgetPlacement
 import com.openschedule.core.model.Timetable
 import com.openschedule.core.model.WeekMath
@@ -159,6 +166,8 @@ private val SIZE_OPTIONS = listOf(
 
 private const val TYPE_FOLDER = "folder"
 private const val CELL_HEIGHT_DP = 122
+private const val COLLISION_DWELL_MS = 220L
+private const val EMPTY_CELL_DWELL_MS = 60L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -461,14 +470,8 @@ fun HomeScreen(
                             },
                             onRequestFolderConfig = { folderConfigId = it },
                             onOpenFolder = { openFolderId = it },
-                            onMove = { id, row, col ->
-                                val moved = movedWidgets(safeLayout.widgets, id, row, col)
-                                if (moved == null) {
-                                    showMessage("目标位置放不下")
-                                } else {
-                                    persist(safeLayout.copy(widgets = moved))
-                                }
-                            },
+                            onCommitLayout = { nextLayout -> persist(nextLayout) },
+                            onBlockedMove = { showMessage("目标位置放不下") },
                             onRemove = { id ->
                                 persist(safeLayout.copy(widgets = safeLayout.widgets.filterNot { it.id == id }))
                             },
@@ -604,19 +607,96 @@ private fun HomeCanvas(
     onRequestSize: (String) -> Unit,
     onRequestFolderConfig: (String) -> Unit,
     onOpenFolder: (String) -> Unit,
-    onMove: (String, Int, Int) -> Unit,
+    onCommitLayout: (HomeLayout) -> Unit,
+    onBlockedMove: () -> Unit,
     onRemove: (String) -> Unit,
     onDragActiveChange: (Boolean) -> Unit = {},
 ) {
-    val rows = layout.rows
     val hasWallpaper = LocalWallpaperActive.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
+    val coroutineScope = rememberCoroutineScope()
+    val latestLayout by rememberUpdatedState(layout)
+
     var dragId by remember { mutableStateOf<String?>(null) }
+    var dragBaseLayout by remember { mutableStateOf<HomeLayout?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
-    var dragTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var candidateTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var committedPreviewTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var previewResult by remember { mutableStateOf<HomeLayoutReflow.Result?>(null) }
+    var previewBlocked by remember { mutableStateOf(false) }
     var dragSize by remember { mutableStateOf(WidgetSize(1, 1)) }
     var dragStart by remember { mutableStateOf<Pair<Int, Int>>(0 to 0) }
+    var collisionPulseSeq by remember { mutableIntStateOf(0) }
+
+    var settlingId by remember { mutableStateOf<String?>(null) }
+    val settlingOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val dragCollisionPulse = remember { Animatable(1f) }
+
+    LaunchedEffect(collisionPulseSeq) {
+        if (collisionPulseSeq > 0 && dragId != null) {
+            dragCollisionPulse.snapTo(1.038f)
+            dragCollisionPulse.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.56f,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            )
+        }
+    }
+
+    // Damped collision reflow: wait briefly when hovering over another widget
+    // before squeezing it downward so passing over cards doesn't feel twitchy.
+    LaunchedEffect(dragId, candidateTarget) {
+        val activeId = dragId ?: return@LaunchedEffect
+        val base = dragBaseLayout ?: return@LaunchedEffect
+        val target = candidateTarget ?: return@LaunchedEffect
+
+        val collides = HomeLayoutReflow.collidesWithOthers(
+            baseLayout = base,
+            draggedId = activeId,
+            targetRow = target.first,
+            targetCol = target.second,
+        )
+        delay(if (collides) COLLISION_DWELL_MS else EMPTY_CELL_DWELL_MS)
+
+        val reflow = HomeLayoutReflow.reflowWithPushDown(
+            baseLayout = base,
+            draggedId = activeId,
+            targetRow = target.first,
+            targetCol = target.second,
+        )
+        val previousDisplaced = previewResult?.displacedIds ?: emptySet()
+        val previousTarget = committedPreviewTarget
+
+        committedPreviewTarget = target
+        if (reflow == null) {
+            previewBlocked = true
+            previewResult = null
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        } else {
+            previewBlocked = false
+            previewResult = reflow
+            if (reflow.displacedIds.isNotEmpty() &&
+                (reflow.displacedIds != previousDisplaced || target != previousTarget)
+            ) {
+                collisionPulseSeq++
+                if (!view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            } else if (target != previousTarget) {
+                if (!view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+        }
+    }
+
+    val activeLayout = previewResult?.layout ?: layout
+    val displacedIds = previewResult?.displacedIds ?: emptySet()
+    val rows = activeLayout.rows
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val gap = 10.dp
@@ -624,11 +704,132 @@ private fun HomeCanvas(
         val cellHeight = CELL_HEIGHT_DP.dp
         val stepX = with(density) { (cellWidth + gap).toPx() }
         val stepY = with(density) { (cellHeight + gap).toPx() }
-        val gridHeight = cellHeight * rows + gap * (rows - 1)
-        val occupied = layout.widgets.flatMap { it.cells() }.toSet()
+        val gridHeight by animateDpAsState(
+            targetValue = cellHeight * rows + gap * (rows - 1),
+            animationSpec = spring(
+                dampingRatio = 0.86f,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+            label = "homeGridHeight",
+        )
+        val occupied = activeLayout.widgets.flatMap { it.cells() }.toSet()
+
+        fun beginDrag(widgetId: String) {
+            val base = latestLayout
+            val current = base.widgets.firstOrNull { it.id == widgetId } ?: return
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            settlingId = null
+            dragId = widgetId
+            dragBaseLayout = base
+            dragStart = current.row to current.col
+            dragSize = WidgetSize(current.colSpan, current.rowSpan)
+            dragOffset = Offset.Zero
+            candidateTarget = current.row to current.col
+            committedPreviewTarget = current.row to current.col
+            previewResult = null
+            previewBlocked = false
+            onDragActiveChange(true)
+        }
+
+        fun updateDrag(amount: Offset) {
+            val base = dragBaseLayout ?: return
+            dragOffset += amount
+            val maxRow = (base.rows - dragSize.rows).coerceAtLeast(0)
+            val maxCol = (HomeLayout.COLUMNS - dragSize.columns).coerceAtLeast(0)
+            val current = candidateTarget ?: dragStart
+            val floatRow = dragStart.first + dragOffset.y / stepY
+            val floatCol = dragStart.second + dragOffset.x / stepX
+            val nextRow = HomeLayoutReflow.resolveHysteresisAxis(
+                floatPos = floatRow,
+                currentCell = current.first,
+                minCell = 0,
+                maxCell = maxRow,
+            )
+            val nextCol = HomeLayoutReflow.resolveHysteresisAxis(
+                floatPos = floatCol,
+                currentCell = current.second,
+                minCell = 0,
+                maxCell = maxCol,
+            )
+            val nextCell = nextRow to nextCol
+            if (nextCell != candidateTarget) {
+                candidateTarget = nextCell
+            }
+        }
+
+        fun settleAndResetDrag(id: String?, start: Pair<Int, Int>, finalTarget: Pair<Int, Int>, offsetAtRelease: Offset) {
+            if (id != null) {
+                val releasePx = Offset(
+                    x = start.second * stepX + offsetAtRelease.x,
+                    y = start.first * stepY + offsetAtRelease.y,
+                )
+                val snappedPx = Offset(
+                    x = finalTarget.second * stepX,
+                    y = finalTarget.first * stepY,
+                )
+                val delta = releasePx - snappedPx
+                if (delta.getDistanceSquared() > 1f) {
+                    settlingId = id
+                    coroutineScope.launch {
+                        settlingOffset.snapTo(delta)
+                        settlingOffset.animateTo(
+                            targetValue = Offset.Zero,
+                            animationSpec = spring(
+                                dampingRatio = 0.80f,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                        )
+                        if (settlingId == id) settlingId = null
+                    }
+                }
+            }
+            dragId = null
+            dragBaseLayout = null
+            candidateTarget = null
+            committedPreviewTarget = null
+            previewResult = null
+            previewBlocked = false
+            dragOffset = Offset.Zero
+            onDragActiveChange(false)
+        }
+
+        fun endDrag() {
+            val id = dragId
+            val base = dragBaseLayout
+            val target = candidateTarget
+            val start = dragStart
+            val offsetAtRelease = dragOffset
+            val alreadyCommitted = previewResult != null && committedPreviewTarget == target
+
+            var finalTarget = start
+            if (id != null && base != null && target != null && target != start) {
+                val resolved = if (alreadyCommitted) {
+                    previewResult
+                } else {
+                    HomeLayoutReflow.reflowWithPushDown(base, id, target.first, target.second)
+                }
+                if (resolved == null) {
+                    onBlockedMove()
+                } else {
+                    if (!alreadyCommitted && resolved.displacedIds.isNotEmpty()) {
+                        if (!view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    }
+                    finalTarget = target
+                    onCommitLayout(resolved.layout)
+                }
+            }
+            settleAndResetDrag(id, start, finalTarget, offsetAtRelease)
+        }
+
+        fun cancelDrag() {
+            settleAndResetDrag(dragId, dragStart, dragStart, dragOffset)
+        }
 
         Box(modifier = Modifier.fillMaxWidth().height(gridHeight)) {
             if (editMode) {
+                val emptyAlpha = if (dragId != null) 0.28f else 1f
                 for (row in 0 until rows) {
                     for (col in 0 until HomeLayout.COLUMNS) {
                         if ((row to col) in occupied) continue
@@ -637,12 +838,13 @@ private fun HomeCanvas(
                                 .offset(x = (cellWidth + gap) * col, y = (cellHeight + gap) * row)
                                 .width(cellWidth)
                                 .height(cellHeight)
+                                .alpha(emptyAlpha)
                                 .border(
                                     1.dp,
                                     MaterialTheme.colorScheme.outlineVariant,
                                     RoundedCornerShape(18.dp),
                                 )
-                                .clickable { onPickCell(row, col) },
+                                .clickable(enabled = dragId == null) { onPickCell(row, col) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -655,291 +857,304 @@ private fun HomeCanvas(
                 }
             }
 
-            layout.widgets.forEach { widget ->
-                val info = meta.firstOrNull { it.type == widget.type }
-                val available = info?.available == true
-                val targetX = (cellWidth + gap) * widget.col
-                val targetY = (cellHeight + gap) * widget.row
-                val x by animateDpAsState(
-                    targetValue = targetX,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "widgetX",
+            if (dragId != null && candidateTarget != null) {
+                val target = candidateTarget!!
+                val slotX by animateDpAsState(
+                    targetValue = (cellWidth + gap) * target.second,
+                    animationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "dropSlotX",
                 )
-                val y by animateDpAsState(
-                    targetValue = targetY,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "widgetY",
+                val slotY by animateDpAsState(
+                    targetValue = (cellHeight + gap) * target.first,
+                    animationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "dropSlotY",
                 )
-                val w = cellWidth * widget.colSpan + gap * (widget.colSpan - 1)
-                val h = cellHeight * widget.rowSpan + gap * (widget.rowSpan - 1)
-                val dragging = dragId == widget.id
-                val scale by animateFloatAsState(
-                    targetValue = if (dragging) 1.04f else 1f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                    label = "widgetDragScale",
-                )
+                val isConfirmed = committedPreviewTarget == target
+                val borderColor = when {
+                    previewBlocked -> MaterialTheme.colorScheme.error
+                    isConfirmed -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                }
+                val fillColor = when {
+                    previewBlocked -> MaterialTheme.colorScheme.error.copy(alpha = 0.10f)
+                    isConfirmed -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                    else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.04f)
+                }
                 Box(
                     modifier = Modifier
-                        .offset(x = if (dragging) targetX else x, y = if (dragging) targetY else y)
-                        .width(w)
-                        .height(h)
-                        .zIndex(if (dragging) 10f else 0f)
-                        .graphicsLayer {
-                            translationX = if (dragging) dragOffset.x else 0f
-                            translationY = if (dragging) dragOffset.y else 0f
-                            scaleX = scale
-                            scaleY = scale
-                        },
-                ) {
-                    if (available) {
-                        LiquidGlassSurface(
-                            cornerRadius = 20.dp,
-                            alpha = if (hasWallpaper) 0.92f else 1.0f,
-                            shadowElevation = if (dragging) 14.dp else if (hasWallpaper) 5.dp else 2.dp,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .alpha(if (dragging) 0.94f else 1f),
-                        ) {
-                            val fontScale = when {
-                                widget.colSpan == 2 && widget.rowSpan == 2 -> 1.10f
-                                widget.rowSpan == 2 -> 1.06f
-                                widget.colSpan == 2 -> 1.03f
-                                else -> 1f
+                        .offset(x = slotX, y = slotY)
+                        .width(cellWidth * dragSize.columns + gap * (dragSize.columns - 1))
+                        .height(cellHeight * dragSize.rows + gap * (dragSize.rows - 1))
+                        .zIndex(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(fillColor)
+                        .border(
+                            width = if (isConfirmed || previewBlocked) 2.dp else 1.5.dp,
+                            color = borderColor,
+                            shape = RoundedCornerShape(20.dp),
+                        ),
+                )
+            }
+
+            activeLayout.widgets.forEach { widget ->
+                key(widget.id) {
+                    val info = meta.firstOrNull { it.type == widget.type }
+                    val available = info?.available == true
+                    val dragging = dragId == widget.id
+                    val settling = settlingId == widget.id
+                    val displaced = !dragging && widget.id in displacedIds
+
+                    val anchorX = if (dragging) {
+                        (cellWidth + gap) * dragStart.second
+                    } else {
+                        (cellWidth + gap) * widget.col
+                    }
+                    val anchorY = if (dragging) {
+                        (cellHeight + gap) * dragStart.first
+                    } else {
+                        (cellHeight + gap) * widget.row
+                    }
+                    val animX = remember { Animatable(anchorX, Dp.VectorConverter) }
+                    val animY = remember { Animatable(anchorY, Dp.VectorConverter) }
+                    LaunchedEffect(anchorX, anchorY, dragging, settling) {
+                        if (dragging || settling) {
+                            animX.snapTo(anchorX)
+                            animY.snapTo(anchorY)
+                        } else {
+                            launch {
+                                animX.animateTo(
+                                    targetValue = anchorX,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.78f,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                )
                             }
-                            val widgetDensity = remember(
-                                density.density,
-                                density.fontScale,
-                                fontScale,
-                            ) {
-                                Density(density.density, density.fontScale * fontScale)
-                            }
-                            CompositionLocalProvider(LocalDensity provides widgetDensity) {
-                                WidgetContent(
-                                    widget = widget,
-                                    modifier = Modifier.fillMaxSize(),
-                                    externalWidgets = externalWidgets,
-                                    shortcuts = shortcuts,
-                                    timetable = timetable,
-                                    timetableEnabled = timetableEnabled,
-                                    todayCourses = todayCourses,
-                                    todayFinished = todayFinished,
-                                    weather = weather,
-                                    loadingWeather = loadingWeather,
-                                    onOpen = onOpen,
-                                    onOpenWeather = onOpenWeather,
-                                    onOpenFolder = { onOpenFolder(widget.id) },
+                            launch {
+                                animY.animateTo(
+                                    targetValue = anchorY,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.78f,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
                                 )
                             }
                         }
+                    }
 
-                        if (!editMode) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 6.dp, end = 6.dp)
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                                    )
-                                    .pointerInput(
-                                        widget.id,
-                                        widget.row,
-                                        widget.col,
-                                        rows,
-                                        stepX,
-                                        stepY,
-                                        widget.colSpan,
-                                        widget.rowSpan,
-                                    ) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = {
-                                                haptics.performHapticFeedback(
-                                                    HapticFeedbackType.LongPress,
-                                                )
-                                                dragId = widget.id
-                                                onDragActiveChange(true)
-                                                dragStart = widget.row to widget.col
-                                                dragSize = WidgetSize(widget.colSpan, widget.rowSpan)
-                                                dragOffset = Offset.Zero
-                                                dragTarget = widget.row to widget.col
-                                            },
-                                            onDrag = { change, amount ->
-                                                change.consume()
-                                                dragOffset += amount
-                                                val row = (dragStart.first +
-                                                    (dragOffset.y / stepY).roundToInt())
-                                                    .coerceIn(0, rows - widget.rowSpan)
-                                                val col = (dragStart.second +
-                                                    (dragOffset.x / stepX).roundToInt())
-                                                    .coerceIn(0, HomeLayout.COLUMNS - widget.colSpan)
-                                                val nextCell = row to col
-                                                if (nextCell != dragTarget) {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    dragTarget = nextCell
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                val target = dragTarget
-                                                val id = dragId
-                                                if (id != null && target != null &&
-                                                    target != (widget.row to widget.col)
-                                                ) {
-                                                    onMove(id, target.first, target.second)
-                                                }
-                                                dragId = null
-                                                dragTarget = null
-                                                dragOffset = Offset.Zero
-                                                onDragActiveChange(false)
-                                            },
-                                            onDragCancel = {
-                                                dragId = null
-                                                dragTarget = null
-                                                dragOffset = Offset.Zero
-                                                onDragActiveChange(false)
-                                            },
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Filled.DragIndicator,
-                                    contentDescription = "长按拖动组件",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        .copy(alpha = 0.45f),
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                        }
-
-                        if (editMode) {
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .pointerInput(
-                                        widget.id,
-                                        widget.row,
-                                        widget.col,
-                                        rows,
-                                        stepX,
-                                        stepY,
-                                        widget.colSpan,
-                                        widget.rowSpan,
-                                    ) {
-                                        detectDragGestures(
-                                            onDragStart = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                dragId = widget.id
-                                                onDragActiveChange(true)
-                                                dragStart = widget.row to widget.col
-                                                dragSize = WidgetSize(widget.colSpan, widget.rowSpan)
-                                                dragOffset = Offset.Zero
-                                                dragTarget = widget.row to widget.col
-                                            },
-                                            onDrag = { change, amount ->
-                                                change.consume()
-                                                dragOffset += amount
-                                                val row = (dragStart.first +
-                                                    (dragOffset.y / stepY).roundToInt())
-                                                    .coerceIn(0, rows - widget.rowSpan)
-                                                val col = (dragStart.second +
-                                                    (dragOffset.x / stepX).roundToInt())
-                                                    .coerceIn(0, HomeLayout.COLUMNS - widget.colSpan)
-                                                val nextCell = row to col
-                                                if (nextCell != dragTarget) {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    dragTarget = nextCell
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                val target = dragTarget
-                                                val id = dragId
-                                                if (id != null && target != null &&
-                                                    target != (widget.row to widget.col)
-                                                ) {
-                                                    onMove(id, target.first, target.second)
-                                                }
-                                                dragId = null
-                                                dragTarget = null
-                                                dragOffset = Offset.Zero
-                                                onDragActiveChange(false)
-                                            },
-                                            onDragCancel = {
-                                                dragId = null
-                                                dragTarget = null
-                                                dragOffset = Offset.Zero
-                                                onDragActiveChange(false)
-                                            },
-                                        )
-                                    },
-                            )
-                            WidgetEditControls(
-                                isFolder = widget.type == TYPE_FOLDER,
-                                onRemove = { onRemove(widget.id) },
-                                onResize = { onRequestSize(widget.id) },
-                                onConfigure = { onRequestFolderConfig(widget.id) },
-                            )
-                        }
-                    } else if (editMode) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outlineVariant,
-                                    RoundedCornerShape(18.dp),
+                    val bumpScale = remember { Animatable(1f) }
+                    LaunchedEffect(widget.row, widget.col, displaced) {
+                        if (displaced) {
+                            bumpScale.snapTo(0.955f)
+                            bumpScale.animateTo(
+                                targetValue = 1f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.56f,
+                                    stiffness = Spring.StiffnessMedium,
                                 ),
-                        ) {
-                            Column(
-                                modifier = Modifier.align(Alignment.Center),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Text(
-                                    text = info?.title ?: widget.type,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Text(
-                                    text = "插件未安装",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            WidgetRemoveButton(
-                                onClick = { onRemove(widget.id) },
-                                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
                             )
                         }
                     }
-                }
-            }
+                    val displacedBorderAlpha by animateFloatAsState(
+                        targetValue = if (displaced) 0.52f else 0f,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "displacedBorderAlpha",
+                    )
 
-            if (dragId != null && dragTarget != null) {
-                val target = dragTarget!!
-                val draggingId = dragId
-                val valid = draggingId != null && canDrop(
-                    layout.widgets,
-                    draggingId,
-                    target.first,
-                    target.second,
-                )
-                Box(
-                    modifier = Modifier
-                        .offset(
-                            x = (cellWidth + gap) * target.second,
-                            y = (cellHeight + gap) * target.first,
-                        )
-                        .width(cellWidth * dragSize.columns + gap * (dragSize.columns - 1))
-                        .height(cellHeight * dragSize.rows + gap * (dragSize.rows - 1))
-                        .border(
-                            2.dp,
-                            if (valid) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
+                    val w = cellWidth * widget.colSpan + gap * (widget.colSpan - 1)
+                    val h = cellHeight * widget.rowSpan + gap * (widget.rowSpan - 1)
+                    val dragScale by animateFloatAsState(
+                        targetValue = if (dragging) 1.04f else 1f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "widgetDragScale",
+                    )
+                    val finalScale = if (dragging) {
+                        dragScale * dragCollisionPulse.value
+                    } else {
+                        bumpScale.value
+                    }
+                    val activeTx = when {
+                        dragging -> dragOffset.x
+                        settling -> settlingOffset.value.x
+                        else -> 0f
+                    }
+                    val activeTy = when {
+                        dragging -> dragOffset.y
+                        settling -> settlingOffset.value.y
+                        else -> 0f
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .offset(
+                                x = if (dragging || settling) anchorX else animX.value,
+                                y = if (dragging || settling) anchorY else animY.value,
+                            )
+                            .width(w)
+                            .height(h)
+                            .zIndex(
+                                when {
+                                    dragging -> 10f
+                                    settling -> 6f
+                                    displaced -> 3f
+                                    else -> 2f
+                                },
+                            )
+                            .graphicsLayer {
+                                translationX = activeTx
+                                translationY = activeTy
+                                scaleX = finalScale
+                                scaleY = finalScale
                             },
-                            RoundedCornerShape(18.dp),
-                        ),
-                )
+                    ) {
+                        if (available) {
+                            LiquidGlassSurface(
+                                cornerRadius = 20.dp,
+                                alpha = if (hasWallpaper) 0.92f else 1.0f,
+                                shadowElevation = if (dragging) 14.dp else if (hasWallpaper) 5.dp else 2.dp,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .alpha(if (dragging) 0.94f else 1f)
+                                    .then(
+                                        if (displacedBorderAlpha > 0.01f) {
+                                            Modifier.border(
+                                                width = 1.5.dp,
+                                                color = MaterialTheme.colorScheme.primary.copy(
+                                                    alpha = displacedBorderAlpha,
+                                                ),
+                                                shape = RoundedCornerShape(20.dp),
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            ) {
+                                val fontScale = when {
+                                    widget.colSpan == 2 && widget.rowSpan == 2 -> 1.10f
+                                    widget.rowSpan == 2 -> 1.06f
+                                    widget.colSpan == 2 -> 1.03f
+                                    else -> 1f
+                                }
+                                val widgetDensity = remember(
+                                    density.density,
+                                    density.fontScale,
+                                    fontScale,
+                                ) {
+                                    Density(density.density, density.fontScale * fontScale)
+                                }
+                                CompositionLocalProvider(LocalDensity provides widgetDensity) {
+                                    WidgetContent(
+                                        widget = widget,
+                                        modifier = Modifier.fillMaxSize(),
+                                        externalWidgets = externalWidgets,
+                                        shortcuts = shortcuts,
+                                        timetable = timetable,
+                                        timetableEnabled = timetableEnabled,
+                                        todayCourses = todayCourses,
+                                        todayFinished = todayFinished,
+                                        weather = weather,
+                                        loadingWeather = loadingWeather,
+                                        onOpen = onOpen,
+                                        onOpenWeather = onOpenWeather,
+                                        onOpenFolder = { onOpenFolder(widget.id) },
+                                    )
+                                }
+                            }
+
+                            if (!editMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 6.dp, end = 6.dp)
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+                                        )
+                                        .pointerInput(widget.id, stepX, stepY) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { beginDrag(widget.id) },
+                                                onDrag = { change, amount ->
+                                                    change.consume()
+                                                    updateDrag(amount)
+                                                },
+                                                onDragEnd = { endDrag() },
+                                                onDragCancel = { cancelDrag() },
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.DragIndicator,
+                                        contentDescription = "长按拖动组件",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            .copy(alpha = 0.45f),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+
+                            if (editMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .pointerInput(widget.id, stepX, stepY) {
+                                            detectDragGestures(
+                                                onDragStart = { beginDrag(widget.id) },
+                                                onDrag = { change, amount ->
+                                                    change.consume()
+                                                    updateDrag(amount)
+                                                },
+                                                onDragEnd = { endDrag() },
+                                                onDragCancel = { cancelDrag() },
+                                            )
+                                        },
+                                )
+                                WidgetEditControls(
+                                    isFolder = widget.type == TYPE_FOLDER,
+                                    onRemove = { onRemove(widget.id) },
+                                    onResize = { onRequestSize(widget.id) },
+                                    onConfigure = { onRequestFolderConfig(widget.id) },
+                                )
+                            }
+                        } else if (editMode) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant,
+                                        RoundedCornerShape(18.dp),
+                                    ),
+                            ) {
+                                Column(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = info?.title ?: widget.type,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        text = "插件未安装",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                WidgetRemoveButton(
+                                    onClick = { onRemove(widget.id) },
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1846,48 +2061,6 @@ private fun rectangleCells(
         for (c in col until col + colSpan) cells += r to c
     }
     return cells
-}
-
-/** Empty target is fine; a single overlapping widget can swap if both fit. */
-private fun canDrop(
-    widgets: List<HomeWidgetPlacement>,
-    id: String,
-    row: Int,
-    col: Int,
-): Boolean = movedWidgets(widgets, id, row, col) != null
-
-private fun movedWidgets(
-    widgets: List<HomeWidgetPlacement>,
-    id: String,
-    row: Int,
-    col: Int,
-): List<HomeWidgetPlacement>? {
-    val widget = widgets.firstOrNull { it.id == id } ?: return null
-    val target = rectangleCells(row, col, widget.colSpan, widget.rowSpan)
-    val occupied = widgets.filter { other ->
-        other.id != id && other.cells().any { it in target }
-    }
-    if (occupied.size > 1) return null
-    val next = if (occupied.isEmpty()) {
-        widgets.map { item ->
-            if (item.id == id) item.copy(row = row, col = col) else item
-        }
-    } else {
-        val other = occupied.single()
-        widgets.map { item ->
-            when (item.id) {
-                id -> item.copy(row = row, col = col)
-                other.id -> item.copy(row = widget.row, col = widget.col)
-                else -> item
-            }
-        }
-    }
-    val valid = next.all { a ->
-        next.none { b ->
-            b.id != a.id && a.cells().any { it in b.cells() }
-        }
-    }
-    return next.takeIf { valid }
 }
 
 private fun placeWithSize(

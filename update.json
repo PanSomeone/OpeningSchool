@@ -1,10 +1,10 @@
 {
   "version": "1.2.3",
   "title": "开源大学 1.2.3",
-  "notes": "1.2.3 更新要点：\n- 修复热水登录报错「请升级最新版应用」（升级客户端版本至 3.1.11 并内置版本/作用域自动回退重试）\n- 首页小组件编辑拖拽全面重构：编辑态跟手拖动、弹性换位动画并解决与纵向滚动冲突\n- 天气优先接入和风天气（支持配置专属 API Host）并内置国内高速气象备用源\n- 课表支持华农统一账号一键直连导入（免打开浏览器手选）；电费与桌面小组件统一显示人民币余额（¥）\n- 校巴插件升级全原生实时校巴视图（含本机 ETA 估算、可缩放点击交互线路图与距站距离）；插件市场支持一键安装、一键升级全部与一键卸载",
+  "notes": "1.2.3 更新要点：\n- 修复热水登录报错「请升级最新版应用」（升级客户端版本至 3.1.11 并内置版本/作用域自动回退重试）\n- 首页小组件拖动全面升级：支持阻尼碰撞反馈与顺延挤下排版（死区防抖 + 悬停触发，移开自动回弹，防误触且丝滑跟手）\n- 天气优先接入和风天气（支持配置专属 API Host）并内置国内高速气象备用源\n- 课表支持华农统一账号一键直连导入（免打开浏览器手选）；电费与桌面小组件统一显示人民币余额（¥）\n- 校巴插件升级全原生实时校巴视图（含本机 ETA 估算、可缩放点击交互线路图与距站距离）；插件市场支持一键安装、一键升级全部与一键卸载",
   "pageUrl": "https://gitee.com/PanSomeone/OpeningSchool/releases",
   "apkUrl": "https://gitee.com/PanSomeone/OpeningSchool/raw/main/releases/OpeningSchool-1.2.3.apk",
   "fallbackApkUrl": "https://github.com/PanSomeone/OpeningSchool/releases/download/v1.2.3/OpeningSchool-1.2.3.apk",
-  "sha256": "e08259a7af2f2bbec7b549785fc6156b20f83aa79374c6ae8d3855c60dbb1c98",
-  "sizeBytes": 4332299
+  "sha256": "5caa70e2cbd7ec50818ff57ae3e778cdc941b4d57433390a7470c34d79ecec52",
+  "sizeBytes": 4348683
 }
