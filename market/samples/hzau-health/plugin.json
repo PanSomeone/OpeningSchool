@@ -2,7 +2,7 @@
   "id": "hzau.health",
   "name": "健康云与校园跑",
   "description": "融合狮山有你南湖跑圈数与门户健康云环湖跑、体测成绩、体育课成绩与体测预约，附主页液态玻璃进度组件。",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "apiVersion": 2,
   "type": "native",
   "entry": "classes.dex",

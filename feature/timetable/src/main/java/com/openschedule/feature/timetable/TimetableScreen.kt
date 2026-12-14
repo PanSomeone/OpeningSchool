@@ -78,11 +78,13 @@ private data class WebTarget(
 fun TimetableScreen(
     viewModel: TimetableViewModel,
     onOpenSettings: () -> Unit = {},
+    onOpenAccountSettings: () -> Unit = {},
 ) {
     val timetable by viewModel.timetable.collectAsStateWithLifecycle()
     val timetables by viewModel.timetables.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val week by viewModel.week.collectAsStateWithLifecycle()
+    val campusAccount = viewModel.campusAccount?.collectAsStateWithLifecycle()?.value
     val importers by viewModel.importers.collectAsStateWithLifecycle()
     val webModules by viewModel.webModules.collectAsStateWithLifecycle()
     val importerModules = webModules.filter {
@@ -219,7 +221,17 @@ fun TimetableScreen(
                                         editing = null
                                         editorOpen = true
                                     }) { Text("添加") }
-                                    TextButton(onClick = { showImport = true }) { Text("导入") }
+                                    TextButton(
+                                        onClick = {
+                                            if (campusAccount?.isConfigured == true) {
+                                                val today = LocalDate.now()
+                                                val yr = if (today.monthValue >= 8) today.year else today.year - 1
+                                                viewModel.importFromCampusAccount(yr, 1)
+                                            } else {
+                                                showImport = true
+                                            }
+                                        },
+                                    ) { Text(if (campusAccount?.isConfigured == true) "一键导入" else "导入") }
                                 }
                             },
                         )
@@ -283,6 +295,9 @@ fun TimetableScreen(
                     module = module,
                 )
             },
+            campusAccount = campusAccount,
+            onDirectCampusImport = viewModel::importFromCampusAccount,
+            onOpenAccountSettings = onOpenAccountSettings,
             onDismiss = { showImport = false },
         )
     }

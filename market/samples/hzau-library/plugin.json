@@ -2,7 +2,7 @@
   "id": "hzau.library",
   "name": "图书馆馆藏检索",
   "description": "免登录检索华农图书馆 OPAC 馆藏书目（支持全部关键词/书名/作者），展开查看索书号、ISBN 及各借阅区在馆状态。",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "apiVersion": 2,
   "type": "native",
   "entry": "classes.dex",

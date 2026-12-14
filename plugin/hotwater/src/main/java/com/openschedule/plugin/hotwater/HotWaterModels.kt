@@ -16,9 +16,13 @@ internal object ApiConstants {
 
     const val DEFAULT_BASE_URL = "https://i.ilife798.com/api/v1/"
 
-    const val APP_VERSION_NAME = "3.1.9"
-    const val APP_VERSION_CODE = "31009"
+    const val APP_VERSION_NAME = "3.1.11"
+    const val APP_VERSION_CODE = "31011"
     const val USER_AGENT = "Android_ilife798_$APP_VERSION_NAME"
+
+    const val FALLBACK_VERSION_NAME = "3.2.0"
+    const val FALLBACK_VERSION_CODE = "32000"
+    const val FALLBACK_USER_AGENT = "Android_ilife798_$FALLBACK_VERSION_NAME"
 
     const val HEADER_AUTHORIZATION = "Authorization"
     const val HEADER_APPLICATION_TYPE = "ApplicationType"
@@ -33,8 +37,8 @@ internal object ApiConstants {
     const val APPLICATION_TYPE_ACCOUNT = "1,5"
 
     fun applicationTypeFor(path: String): String = when (path) {
-        PATH_CAPTCHA, PATH_SMS_CODE, PATH_LOGIN -> APPLICATION_TYPE_DEVICE
-        PATH_DEVICE_START, PATH_DEVICE_END -> APPLICATION_TYPE_ACCOUNT
+        PATH_CAPTCHA, PATH_SMS_CODE -> APPLICATION_TYPE_DEVICE
+        PATH_LOGIN, PATH_DEVICE_START, PATH_DEVICE_END -> APPLICATION_TYPE_ACCOUNT
         else -> APPLICATION_TYPE_DEVICE
     }
 

@@ -169,6 +169,7 @@ fun PluginsScreen(
             moduleStore = moduleStore,
             loading = loading,
             onRefresh = viewModel::refresh,
+            onRefreshNative = onRefreshNative,
             onBack = { showMarket = false },
             onInstall = onInstall,
             onUninstall = { uninstalling = it },
@@ -839,6 +840,7 @@ private fun PluginMarket(
     moduleStore: PluginModuleStore,
     loading: Boolean,
     onRefresh: () -> Unit,
+    onRefreshNative: () -> Unit,
     onBack: () -> Unit,
     onInstall: (String) -> Unit,
     onUninstall: (BuiltInPluginUi) -> Unit,
@@ -858,6 +860,13 @@ private fun PluginMarket(
             }
         },
     )
+    androidx.compose.runtime.LaunchedEffect(marketViewModel, onRefreshNative, onRefresh) {
+        marketViewModel.onModulesChanged = {
+            onRefreshNative()
+            onRefresh()
+        }
+    }
+    var pendingUninstallIds by remember { mutableStateOf<List<String>>(emptyList()) }
     val marketPlugins by marketViewModel.plugins.collectAsStateWithLifecycle()
     val marketLoading by marketViewModel.loading.collectAsStateWithLifecycle()
     val marketError by marketViewModel.error.collectAsStateWithLifecycle()
@@ -997,6 +1006,10 @@ private fun PluginMarket(
                         marketViewModel.download(ids)
                         selected = emptySet()
                     },
+                    onUpgradeAll = {
+                        marketViewModel.upgradeAll()
+                        selected = emptySet()
+                    },
                     onRetryCatalog = marketViewModel::refresh,
                     onInstall = { plugin, file ->
                         if (plugin.isModule) {
@@ -1005,7 +1018,8 @@ private fun PluginMarket(
                             installApk(context, file)
                         }
                     },
-                    onRemoveModule = marketViewModel::uninstallModule,
+                    onRemoveModule = { id -> pendingUninstallIds = listOf(id) },
+                    onRemoveModules = { ids -> pendingUninstallIds = ids.toList() },
                 )
             }
 
@@ -1150,6 +1164,38 @@ private fun PluginMarket(
             }
         }
     }
+
+    if (pendingUninstallIds.isNotEmpty()) {
+        val names = pendingUninstallIds.mapNotNull { id ->
+            marketPlugins.firstOrNull { it.id == id }?.name ?: id
+        }
+        AlertDialog(
+            onDismissRequest = { pendingUninstallIds = emptyList() },
+            title = {
+                Text(
+                    if (pendingUninstallIds.size == 1) "卸载「${names.first()}」？" else "批量卸载 ${pendingUninstallIds.size} 个插件？",
+                )
+            },
+            text = { Text("卸载后将立即停用并从设备删除模块包，可随时在插件市场重新一键安装。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        marketViewModel.uninstallModules(pendingUninstallIds)
+                        selected = selected - pendingUninstallIds.toSet()
+                        Toast.makeText(
+                            context,
+                            "已卸载 ${pendingUninstallIds.size} 个插件",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        pendingUninstallIds = emptyList()
+                    },
+                ) { Text("卸载", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUninstallIds = emptyList() }) { Text("取消") }
+            },
+        )
+    }
 }
 
 private const val CATEGORY_ALL = "全部"
@@ -1170,9 +1216,11 @@ private fun OnlinePluginsSection(
     onToggle: (String) -> Unit,
     onSelectAll: (Set<String>) -> Unit,
     onDownload: (Set<String>) -> Unit,
+    onUpgradeAll: () -> Unit,
     onRetryCatalog: () -> Unit,
     onInstall: (MarketPlugin, File) -> Unit,
     onRemoveModule: (String) -> Unit,
+    onRemoveModules: (Set<String>) -> Unit,
 ) {
     SectionTitle("在线插件")
     Surface(
@@ -1216,26 +1264,57 @@ private fun OnlinePluginsSection(
                 )
             }
 
-            val selectable = plugins.filter { plugin ->
+            val updatableIds = plugins.filter { plugin ->
                 val curVer = installedVersions[plugin.id].orEmpty()
-                val updatable = plugin.id in installed && plugin.isModule && curVer.isNotBlank() &&
-                    compareSemverUi(plugin.version, curVer) > 0
-                (plugin.id !in installed || updatable) && when (downloads[plugin.id]) {
+                plugin.id in installed && plugin.isModule && curVer.isNotBlank() &&
+                    compareSemverUi(plugin.version, curVer) > 0 &&
+                    downloads[plugin.id] !is MarketDownload.Downloading &&
+                    downloads[plugin.id] !is MarketDownload.Queued
+            }.map { it.id }.toSet()
+
+            val selectable = plugins.filter { plugin ->
+                (plugin.isModule || plugin.id !in installed) && when (downloads[plugin.id]) {
                     is MarketDownload.Downloading,
                     is MarketDownload.Queued,
-                    is MarketDownload.Ready,
                     -> false
-
                     else -> true
                 }
             }
             val selectedHere = plugins.map { it.id }.filter { it in selected }.toSet()
+            val selectedActionableDownload = selectedHere.filter { id ->
+                val p = plugins.firstOrNull { it.id == id } ?: return@filter false
+                id !in installed || id in updatableIds || !p.isModule
+            }.toSet()
+            val selectedRemovable = selectedHere.filter { id ->
+                val p = plugins.firstOrNull { it.id == id }
+                p != null && p.isModule && id in installed
+            }.toSet()
+
             if (plugins.isNotEmpty()) {
+                if (updatableIds.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "发现 ${updatableIds.size} 个插件可升级",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(onClick = onUpgradeAll) {
+                            Text("一键升级全部 (${updatableIds.size})")
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         text = "已选 ${selectedHere.size} 项",
@@ -1255,15 +1334,20 @@ private fun OnlinePluginsSection(
                             },
                         )
                     }
+                    if (selectedRemovable.isNotEmpty()) {
+                        TextButton(onClick = { onRemoveModules(selectedRemovable) }) {
+                            Text("卸载(${selectedRemovable.size})", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                     Button(
-                        onClick = { onDownload(selectedHere) },
-                        enabled = selectedHere.isNotEmpty(),
+                        onClick = { onDownload(selectedActionableDownload) },
+                        enabled = selectedActionableDownload.isNotEmpty(),
                     ) {
-                        Text("并行下载", fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
+                        Text("一键安装/升级", fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
                     }
                 }
                 Text(
-                    text = "最多 3 个同时下载；安装完成后点右上角刷新",
+                    text = "支持一键下载并自动校验安装或升级，无需二次点击",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp),
@@ -1320,7 +1404,7 @@ private fun OnlinePluginRow(
             modifier = Modifier.size(48.dp),
             contentAlignment = Alignment.Center,
         ) {
-            if (!installed) {
+            if (plugin.isModule || !installed) {
                 Checkbox(
                     checked = selected,
                     onCheckedChange = { onToggle() },
@@ -1343,14 +1427,9 @@ private fun OnlinePluginRow(
                 if (hasUpdate && installedVersion != null) {
                     Tag("v$installedVersion → v${plugin.version}")
                 } else if (installed) {
-                    Tag("已安装")
+                    Tag(if (!installedVersion.isNullOrBlank()) "已安装 v$installedVersion" else "已安装")
                 } else if (plugin.version.isNotBlank()) {
                     Tag("v${plugin.version}")
-                }
-                if (installed && plugin.isModule) {
-                    TextButton(onClick = { onRemoveModule(plugin.id) }) {
-                        Text("移除", color = MaterialTheme.colorScheme.error)
-                    }
                 }
             }
             if (plugin.description.isNotBlank()) {
@@ -1444,19 +1523,24 @@ private fun OnlinePluginRow(
                     TextButton(onClick = onDownload) { Text("重试") }
                 }
 
-                else -> if (hasUpdate) {
-                    Button(
-                        onClick = onDownload,
-                        modifier = Modifier.padding(top = 4.dp),
-                    ) {
-                        Text("更新到 v${plugin.version}")
+                else -> Row(
+                    modifier = Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasUpdate) {
+                        Button(onClick = onDownload) {
+                            Text("一键升级 v${plugin.version}")
+                        }
+                    } else if (!installed) {
+                        FilledTonalButton(onClick = onDownload) {
+                            Text("一键安装")
+                        }
                     }
-                } else if (!installed) {
-                    FilledTonalButton(
-                        onClick = onDownload,
-                        modifier = Modifier.padding(top = 4.dp),
-                    ) {
-                        Text("下载")
+                    if (installed && plugin.isModule) {
+                        TextButton(onClick = { onRemoveModule(plugin.id) }) {
+                            Text("卸载", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }

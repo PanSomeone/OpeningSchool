@@ -3,6 +3,8 @@ package com.openschedule.feature.timetable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openschedule.core.data.AppLog
+import com.openschedule.core.data.CampusAccount
+import com.openschedule.core.data.CampusAccountStore
 import com.openschedule.core.data.ExternalAdapterCatalog
 import com.openschedule.core.data.InstalledModule
 import com.openschedule.core.data.ModuleRuntime
@@ -37,12 +39,14 @@ class TimetableViewModel(
     private val builtInImporters: List<TimetableImporter>,
     private val externalAdapters: ExternalAdapterCatalog,
     moduleStore: PluginModuleStore,
+    private val campusAccountStore: CampusAccountStore? = null,
 ) : ViewModel() {
 
     val timetable: StateFlow<Timetable> = timetableStore.timetable
     val timetables = timetableStore.collection
     val settings: StateFlow<AppSettings> = settingsStore.settings
     val webModules = moduleStore.modules
+    val campusAccount: StateFlow<CampusAccount>? = campusAccountStore?.account
 
     private val _week = MutableStateFlow(currentWeek())
     val week: StateFlow<Int> = _week.asStateFlow()
@@ -291,6 +295,33 @@ class TimetableViewModel(
             val external = runCatching { externalAdapters.loadDescriptors() }.getOrDefault(emptyList())
             _importers.value = builtInImporters + external
             _loadingImporters.value = false
+        }
+    }
+
+    fun importFromCampusAccount(year: Int, term: Int) {
+        val store = campusAccountStore ?: run {
+            _error.value = "暂未初始化统一校园账号"
+            return
+        }
+        if (_importing.value) return
+        _importing.value = true
+        viewModelScope.launch {
+            val result = store.fetchTimetableFromLion(year, term)
+            result.fold(
+                onSuccess = { fetched ->
+                    AppLog.i("Import", "统一账号直连导入 $year-$term: ${fetched.courses.size} 门课")
+                    _pendingImport.value = ImportPreview(
+                        timetable = fetched,
+                        warnings = emptyList(),
+                        source = "华农统一账号 ($year-$term)",
+                    )
+                },
+                onFailure = { err ->
+                    AppLog.w("Import", "统一账号导入失败: ${err.message}")
+                    _error.value = err.message ?: "一键导入课表失败"
+                },
+            )
+            _importing.value = false
         }
     }
 

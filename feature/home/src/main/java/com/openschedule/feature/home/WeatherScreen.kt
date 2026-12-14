@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,7 +69,10 @@ fun WeatherScreen(
     val error by viewModel.weatherError.collectAsStateWithLifecycle()
     val places by viewModel.places.collectAsStateWithLifecycle()
     val active by viewModel.activePlace.collectAsStateWithLifecycle()
+    val qweatherHost by viewModel.qweatherHost.collectAsStateWithLifecycle()
+    val qweatherKey by viewModel.qweatherKey.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
+    var showSourceConfig by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(
@@ -78,6 +83,9 @@ fun WeatherScreen(
                 }
             },
         ) {
+            IconButton(onClick = { showSourceConfig = true }) {
+                Icon(Icons.Filled.Tune, contentDescription = "和风天气设置")
+            }
             if (loading) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
             } else {
@@ -252,13 +260,57 @@ fun WeatherScreen(
                 )
             }
             Text(
-                text = "天气数据：Open-Meteo",
+                text = "天气数据：${current.source.ifBlank { "和风天气" }}（点右上角可配置和风 API Host）",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 10.dp, start = 4.dp),
             )
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    if (showSourceConfig) {
+        var hostInput by remember(qweatherHost) { mutableStateOf(qweatherHost) }
+        var keyInput by remember(qweatherKey) { mutableStateOf(qweatherKey) }
+        AlertDialog(
+            onDismissRequest = { showSourceConfig = false },
+            title = { Text("和风天气数据源设置") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "优先使用和风天气（已预置 API Key），新版和风账号需在控制台 → 设置中查看专属 API Host（如 xxxx.re.qweatherapi.com）；未配置或异常时自动切回国内气象源。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = hostInput,
+                        onValueChange = { hostInput = it },
+                        label = { Text("API Host（可选）") },
+                        placeholder = { Text("xxxx.re.qweatherapi.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = keyInput,
+                        onValueChange = { keyInput = it },
+                        label = { Text("和风 API Key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.saveQWeatherConfig(hostInput, keyInput)
+                        showSourceConfig = false
+                    },
+                ) { Text("保存并刷新") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSourceConfig = false }) { Text("取消") }
+            },
+        )
     }
 
     if (showAdd) {

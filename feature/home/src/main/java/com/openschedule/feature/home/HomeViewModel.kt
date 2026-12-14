@@ -22,6 +22,8 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
+import java.util.zip.GZIPInputStream
 import kotlin.math.roundToInt
 
 data class DailyWeather(
@@ -40,6 +42,7 @@ data class WeatherUi(
     val humidity: Int? = null,
     val windSpeed: Double? = null,
     val daily: List<DailyWeather> = emptyList(),
+    val source: String = "和风天气",
 )
 
 class HomeViewModel(
@@ -77,6 +80,19 @@ class HomeViewModel(
 
     private val _searchError = MutableStateFlow<String?>(null)
     val searchError: StateFlow<String?> = _searchError.asStateFlow()
+
+    private val _qweatherHost = MutableStateFlow(weatherStore.loadQWeatherHost())
+    val qweatherHost: StateFlow<String> = _qweatherHost.asStateFlow()
+
+    private val _qweatherKey = MutableStateFlow(weatherStore.loadQWeatherKey())
+    val qweatherKey: StateFlow<String> = _qweatherKey.asStateFlow()
+
+    fun saveQWeatherConfig(host: String, apiKey: String) {
+        weatherStore.saveQWeatherConfig(host, apiKey)
+        _qweatherHost.value = weatherStore.loadQWeatherHost()
+        _qweatherKey.value = weatherStore.loadQWeatherKey()
+        refreshWeather()
+    }
 
     private var weatherJob: Job? = null
     private var searchJob: Job? = null
@@ -191,58 +207,190 @@ class HomeViewModel(
     }
 
     private fun fetchWeather(place: WeatherPlace): WeatherUi {
+        val errors = mutableListOf<String>()
+
+        val qwKey = _qweatherKey.value.trim()
+        if (qwKey.isNotBlank()) {
+            val hosts = buildList {
+                val custom = _qweatherHost.value.trim()
+                if (custom.isNotBlank()) add(custom)
+                add("devapi.qweather.com")
+                add("api.qweather.com")
+            }.distinct()
+            for (host in hosts) {
+                val res = runCatching { fetchFromQWeather(place, host, qwKey) }
+                if (res.isSuccess) return res.getOrThrow()
+                errors += "QWeather($host): ${res.exceptionOrNull()?.message}"
+            }
+        }
+
+        val domesticRes = runCatching { fetchFromChinaDomestic(place) }
+        if (domesticRes.isSuccess) return domesticRes.getOrThrow()
+        errors += "ChinaWeather: ${domesticRes.exceptionOrNull()?.message}"
+
+        val openMeteoRes = runCatching { fetchFromOpenMeteo(place) }
+        if (openMeteoRes.isSuccess) return openMeteoRes.getOrThrow()
+        errors += "Open-Meteo: ${openMeteoRes.exceptionOrNull()?.message}"
+
+        throw IOException(errors.joinToString(" | "))
+    }
+
+    private fun httpGetText(url: String, headers: Map<String, String> = emptyMap()): String {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 6_000
+        connection.readTimeout = 6_000
+        connection.requestMethod = "GET"
+        connection.setRequestProperty("Accept-Encoding", "gzip")
+        headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
+        try {
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                throw IOException("HTTP $code")
+            }
+            val rawStream = connection.inputStream
+            val stream = if (connection.contentEncoding.equals("gzip", ignoreCase = true)) {
+                GZIPInputStream(rawStream)
+            } else {
+                rawStream
+            }
+            return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun fetchFromQWeather(place: WeatherPlace, host: String, apiKey: String): WeatherUi {
+        val loc = String.format(Locale.US, "%.2f,%.2f", place.longitude, place.latitude)
+        val headers = mapOf("X-QW-Api-Key" to apiKey)
+        val nowBody = httpGetText(
+            "https://$host/v7/weather/now?location=$loc&key=$apiKey",
+            headers,
+        )
+        val nowRoot = Json.parseToJsonElement(nowBody).jsonObject
+        val nowCode = nowRoot["code"]?.jsonPrimitive?.content.orEmpty()
+        if (nowCode != "200") throw IOException("qweather code=$nowCode")
+        val nowObj = nowRoot["now"]?.jsonObject ?: throw IOException("missing now")
+        val temp = nowObj["temp"]?.jsonPrimitive?.content?.toDoubleOrNull()?.roundToInt()
+            ?: throw IOException("missing temp")
+        val text = nowObj["text"]?.jsonPrimitive?.content.orEmpty().ifBlank { "晴" }
+        val humidity = nowObj["humidity"]?.jsonPrimitive?.content?.toIntOrNull()
+        val windSpeed = nowObj["windSpeed"]?.jsonPrimitive?.content?.toDoubleOrNull()
+
+        val dailyList = runCatching {
+            val dBody = httpGetText(
+                "https://$host/v7/weather/3d?location=$loc&key=$apiKey",
+                headers,
+            )
+            val dRoot = Json.parseToJsonElement(dBody).jsonObject
+            if (dRoot["code"]?.jsonPrimitive?.content != "200") return@runCatching emptyList()
+            val arr = dRoot["daily"]?.jsonArray ?: return@runCatching emptyList()
+            arr.mapNotNull { el ->
+                val obj = el.jsonObject
+                val fxDate = obj["fxDate"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val maxT = obj["tempMax"]?.jsonPrimitive?.content?.toDoubleOrNull()?.roundToInt()
+                    ?: return@mapNotNull null
+                val minT = obj["tempMin"]?.jsonPrimitive?.content?.toDoubleOrNull()?.roundToInt()
+                    ?: return@mapNotNull null
+                val cond = obj["textDay"]?.jsonPrimitive?.content.orEmpty().ifBlank { text }
+                DailyWeather(date = fxDate, condition = cond, high = maxT, low = minT)
+            }
+        }.getOrDefault(emptyList())
+
+        return WeatherUi(
+            city = place.name,
+            temperature = temp,
+            high = dailyList.firstOrNull()?.high ?: temp,
+            low = dailyList.firstOrNull()?.low ?: temp,
+            condition = text,
+            humidity = humidity,
+            windSpeed = windSpeed,
+            daily = dailyList,
+            source = "和风天气",
+        )
+    }
+
+    private fun fetchFromChinaDomestic(place: WeatherPlace): WeatherUi {
+        val cityCode = CHINA_CITY_CODES.entries.firstOrNull { (k, _) ->
+            place.name.contains(k) || place.subtitle.contains(k)
+        }?.value ?: throw IOException("no domestic city code for ${place.name}")
+
+        val body = httpGetText("http://t.weather.itboy.net/api/weather/city/$cityCode")
+        val root = Json.parseToJsonElement(body).jsonObject
+        val status = root["status"]?.jsonPrimitive?.int ?: -1
+        if (status != 200) throw IOException("itboy status=$status")
+        val data = root["data"]?.jsonObject ?: throw IOException("missing data")
+        val temp = data["wendu"]?.jsonPrimitive?.content?.toDoubleOrNull()?.roundToInt()
+            ?: throw IOException("missing wendu")
+        val humidity = data["shidu"]?.jsonPrimitive?.content?.replace("%", "")?.trim()?.toIntOrNull()
+        val forecastArr = data["forecast"]?.jsonArray
+        val numRegex = Regex("-?\\d+")
+        val daily = forecastArr?.take(3)?.mapNotNull { el ->
+            val obj = el.jsonObject
+            val ymd = obj["ymd"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val highStr = obj["high"]?.jsonPrimitive?.content.orEmpty()
+            val lowStr = obj["low"]?.jsonPrimitive?.content.orEmpty()
+            val h = numRegex.find(highStr)?.value?.toIntOrNull() ?: temp
+            val l = numRegex.find(lowStr)?.value?.toIntOrNull() ?: temp
+            val cond = obj["type"]?.jsonPrimitive?.content.orEmpty().ifBlank { "多云" }
+            DailyWeather(date = ymd, condition = cond, high = h, low = l)
+        }.orEmpty()
+        val today = daily.firstOrNull()
+        return WeatherUi(
+            city = place.name,
+            temperature = temp,
+            high = today?.high ?: temp,
+            low = today?.low ?: temp,
+            condition = today?.condition ?: "多云",
+            humidity = humidity,
+            windSpeed = null,
+            daily = daily,
+            source = "国内气象",
+        )
+    }
+
+    private fun fetchFromOpenMeteo(place: WeatherPlace): WeatherUi {
         val url = "https://api.open-meteo.com/v1/forecast" +
             "?latitude=${place.latitude}&longitude=${place.longitude}" +
             "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min" +
             "&timezone=Asia%2FShanghai&forecast_days=3"
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 6_000
-        connection.readTimeout = 6_000
-        connection.requestMethod = "GET"
-        try {
-            if (connection.responseCode !in 200..299) {
-                throw IOException("weather HTTP ${connection.responseCode}")
-            }
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
-            val root = Json.parseToJsonElement(body).jsonObject
-            val current = root["current"]?.jsonObject ?: throw IOException("missing current")
-            val daily = root["daily"]?.jsonObject ?: throw IOException("missing daily")
-            val temperature = current["temperature_2m"]?.jsonPrimitive?.double
-                ?: throw IOException("missing temperature")
-            val code = current["weather_code"]?.jsonPrimitive?.int ?: 0
-            val highs = daily["temperature_2m_max"]?.jsonArray
-            val lows = daily["temperature_2m_min"]?.jsonArray
-            val codes = daily["weather_code"]?.jsonArray
-            val dates = daily["time"]?.jsonArray
-            val high = highs?.firstOrNull()?.jsonPrimitive?.double ?: temperature
-            val low = lows?.firstOrNull()?.jsonPrimitive?.double ?: temperature
-            val forecast = dates?.mapIndexedNotNull { index, date ->
-                val dayHigh = highs?.getOrNull(index)?.jsonPrimitive?.double
-                    ?: return@mapIndexedNotNull null
-                val dayLow = lows?.getOrNull(index)?.jsonPrimitive?.double
-                    ?: return@mapIndexedNotNull null
-                val dayCode = codes?.getOrNull(index)?.jsonPrimitive?.int ?: 0
-                DailyWeather(
-                    date = date.jsonPrimitive.content,
-                    condition = weatherLabel(dayCode),
-                    high = dayHigh.roundToInt(),
-                    low = dayLow.roundToInt(),
-                )
-            }.orEmpty()
-            return WeatherUi(
-                city = place.name,
-                temperature = temperature.roundToInt(),
-                high = high.roundToInt(),
-                low = low.roundToInt(),
-                condition = weatherLabel(code),
-                humidity = current["relative_humidity_2m"]?.jsonPrimitive?.int,
-                windSpeed = current["wind_speed_10m"]?.jsonPrimitive?.double,
-                daily = forecast,
+        val body = httpGetText(url)
+        val root = Json.parseToJsonElement(body).jsonObject
+        val current = root["current"]?.jsonObject ?: throw IOException("missing current")
+        val daily = root["daily"]?.jsonObject ?: throw IOException("missing daily")
+        val temperature = current["temperature_2m"]?.jsonPrimitive?.double
+            ?: throw IOException("missing temperature")
+        val code = current["weather_code"]?.jsonPrimitive?.int ?: 0
+        val highs = daily["temperature_2m_max"]?.jsonArray
+        val lows = daily["temperature_2m_min"]?.jsonArray
+        val codes = daily["weather_code"]?.jsonArray
+        val dates = daily["time"]?.jsonArray
+        val high = highs?.firstOrNull()?.jsonPrimitive?.double ?: temperature
+        val low = lows?.firstOrNull()?.jsonPrimitive?.double ?: temperature
+        val forecast = dates?.mapIndexedNotNull { index, date ->
+            val dayHigh = highs?.getOrNull(index)?.jsonPrimitive?.double
+                ?: return@mapIndexedNotNull null
+            val dayLow = lows?.getOrNull(index)?.jsonPrimitive?.double
+                ?: return@mapIndexedNotNull null
+            val dayCode = codes?.getOrNull(index)?.jsonPrimitive?.int ?: 0
+            DailyWeather(
+                date = date.jsonPrimitive.content,
+                condition = weatherLabel(dayCode),
+                high = dayHigh.roundToInt(),
+                low = dayLow.roundToInt(),
             )
-        } finally {
-            connection.disconnect()
-        }
+        }.orEmpty()
+        return WeatherUi(
+            city = place.name,
+            temperature = temperature.roundToInt(),
+            high = high.roundToInt(),
+            low = low.roundToInt(),
+            condition = weatherLabel(code),
+            humidity = current["relative_humidity_2m"]?.jsonPrimitive?.int,
+            windSpeed = current["wind_speed_10m"]?.jsonPrimitive?.double,
+            daily = forecast,
+            source = "Open-Meteo",
+        )
     }
 
     private fun geocode(query: String): List<WeatherPlace> {
@@ -300,5 +448,53 @@ class HomeViewModel(
 
     private companion object {
         const val MAX_PLACES = 12
+        val CHINA_CITY_CODES = mapOf(
+            "武汉" to "101200101",
+            "洪山" to "101200101",
+            "武昌" to "101200101",
+            "北京" to "101010100",
+            "上海" to "101020100",
+            "天津" to "101030100",
+            "重庆" to "101040100",
+            "广州" to "101280101",
+            "深圳" to "101280601",
+            "杭州" to "101210101",
+            "南京" to "101190101",
+            "苏州" to "101190401",
+            "成都" to "101270101",
+            "西安" to "101110101",
+            "长沙" to "101250101",
+            "郑州" to "101180101",
+            "合肥" to "101220101",
+            "南昌" to "101240101",
+            "福州" to "101230101",
+            "厦门" to "101230201",
+            "济南" to "101120101",
+            "青岛" to "101120201",
+            "沈阳" to "101070101",
+            "哈尔滨" to "101050101",
+            "长春" to "101060101",
+            "昆明" to "101290101",
+            "贵阳" to "101260101",
+            "南宁" to "101300101",
+            "海口" to "101310101",
+            "石家庄" to "101090101",
+            "太原" to "101100101",
+            "兰州" to "101160101",
+            "乌鲁木齐" to "101130101",
+            "呼和浩特" to "101080101",
+            "拉萨" to "101140101",
+            "银川" to "101170101",
+            "西宁" to "101150101",
+            "襄阳" to "101200201",
+            "宜昌" to "101200901",
+            "荆州" to "101200801",
+            "黄石" to "101200601",
+            "十堰" to "101201101",
+            "孝感" to "101200401",
+            "黄冈" to "101200501",
+            "咸宁" to "101200701",
+            "恩施" to "101201001",
+        )
     }
 }

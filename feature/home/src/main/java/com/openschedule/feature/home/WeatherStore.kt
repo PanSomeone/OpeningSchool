@@ -39,6 +39,23 @@ class WeatherStore(context: Context) {
             .apply()
     }
 
+    fun loadQWeatherHost(): String = prefs.getString(KEY_QWEATHER_HOST, "").orEmpty().trim()
+
+    fun loadQWeatherKey(): String =
+        prefs.getString(KEY_QWEATHER_KEY, DEFAULT_QWEATHER_KEY).orEmpty().trim()
+
+    fun saveQWeatherConfig(host: String, apiKey: String) {
+        val cleanHost = host.trim()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .trimEnd('/')
+        val cleanKey = apiKey.trim()
+        prefs.edit()
+            .putString(KEY_QWEATHER_HOST, cleanHost)
+            .putString(KEY_QWEATHER_KEY, cleanKey)
+            .apply()
+    }
+
     companion object {
         val Wuhan = WeatherPlace(
             id = "wuhan",
@@ -47,7 +64,11 @@ class WeatherStore(context: Context) {
             longitude = 114.3055,
         )
 
+        const val DEFAULT_QWEATHER_KEY = "3e4c1298434a45989417cb9fe3f5343e"
+
         private const val KEY_PLACES = "places"
         private const val KEY_ACTIVE = "active"
+        private const val KEY_QWEATHER_HOST = "qweather_host"
+        private const val KEY_QWEATHER_KEY = "qweather_key"
     }
 }

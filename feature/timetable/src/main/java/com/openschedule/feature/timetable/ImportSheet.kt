@@ -24,15 +24,20 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.openschedule.core.data.CampusAccount
+import java.time.LocalDate
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,11 +63,24 @@ fun ImportSheet(
     onOpenWeb: (name: String, url: String) -> Unit,
     modules: List<InstalledModule> = emptyList(),
     onOpenModule: (InstalledModule) -> Unit = {},
+    campusAccount: CampusAccount? = null,
+    onDirectCampusImport: (year: Int, term: Int) -> Unit = { _, _ -> },
+    onOpenAccountSettings: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var selected by remember { mutableStateOf<TimetableImporter?>(null) }
     var values by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var customUrlOpen by remember { mutableStateOf(false) }
+    val today = remember { LocalDate.now() }
+    val termOptions = remember(today) {
+        val baseYear = if (today.monthValue >= 8) today.year else today.year - 1
+        listOf(
+            baseYear to 1,
+            (baseYear - 1) to 2,
+            (baseYear - 1) to 1,
+        )
+    }
+    var selectedTermIdx by remember { mutableStateOf(0) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -92,6 +110,71 @@ fun ImportSheet(
                     }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Filled.Close, contentDescription = "关闭")
+                    }
+                }
+
+                Hint("一键直连导入（推荐）")
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (campusAccount?.isConfigured == true) {
+                                "已登录：${campusAccount.displayName.ifBlank { campusAccount.username }}"
+                            } else {
+                                "使用设置中的华农统一账号直接拉取课表，无需打开浏览器"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            termOptions.forEachIndexed { idx, (yr, tm) ->
+                                FilterChip(
+                                    selected = selectedTermIdx == idx,
+                                    onClick = { selectedTermIdx = idx },
+                                    label = { Text("$yr-$tm") },
+                                )
+                            }
+                        }
+                        if (campusAccount?.isConfigured == true) {
+                            Button(
+                                onClick = {
+                                    val (yr, tm) = termOptions[selectedTermIdx]
+                                    onDirectCampusImport(yr, tm)
+                                },
+                                enabled = !importing,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                if (importing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("正在拉取课表...")
+                                } else {
+                                    Text("一键导入所选学期课表")
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenAccountSettings()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("前往「设置」登录华农账号")
+                            }
+                        }
                     }
                 }
 

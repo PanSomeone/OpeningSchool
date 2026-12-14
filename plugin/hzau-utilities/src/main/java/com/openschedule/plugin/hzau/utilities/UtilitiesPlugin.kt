@@ -87,7 +87,7 @@ class UtilitiesPlugin : HostPlugin {
                 LiquidGlass.openSettingsLogin(context, host)
                 return
             }
-            statusMsg = "正在查询电量..."
+            statusMsg = "正在查询电费余额..."
             render()
             LiquidGlass.runAsync(
                 work = {
@@ -146,9 +146,9 @@ class UtilitiesPlugin : HostPlugin {
             val cachedPower = host?.getString(KEY_CACHE_POWER, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
             val boundLabel = host?.getString(KEY_ROOM_LABEL, "").orEmpty()
             val boundCode = host?.getString(KEY_ROOM_CODE, "").orEmpty()
-            val kwh = cachedPower?.optDouble("value", -1.0) ?: -1.0
+            val balance = cachedPower?.optDouble("value", -1.0) ?: -1.0
             val lastTime = cachedPower?.optString("lastTime").orEmpty()
-            val lowPower = kwh in 0.0..20.0
+            val lowPower = balance in 0.0..20.0
             val valColor = LiquidGlass.readableAccent(context, if (lowPower) accentRed else accentOrange)
 
             val hero = LiquidGlass.card(context, tintColor = if (lowPower) accentRed else accentOrange)
@@ -156,18 +156,18 @@ class UtilitiesPlugin : HostPlugin {
             head.addView(
                 LiquidGlass.text(
                     context,
-                    boundLabel.ifBlank { "未绑定寝室" },
+                    if (boundLabel.isNotBlank()) "$boundLabel · 电费余额" else "未绑定寝室",
                     14.5f,
                     valColor,
                     bold = true,
                 ),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
-            if (kwh >= 0) {
+            if (balance >= 0) {
                 head.addView(
                     LiquidGlass.badge(
                         context,
-                        if (lowPower) "低电" else "正常",
+                        if (lowPower) "余额偏低" else "余额充足",
                         if (lowPower) accentRed else accentGreen,
                     ),
                 )
@@ -177,7 +177,7 @@ class UtilitiesPlugin : HostPlugin {
             hero.addView(
                 LiquidGlass.text(
                     context,
-                    if (kwh >= 0) "${"%.1f".format(kwh)} 度" else "-- 度",
+                    if (balance >= 0) "¥${"%.2f".format(balance)}" else "¥--",
                     32f,
                     valColor,
                     bold = true,
@@ -185,7 +185,7 @@ class UtilitiesPlugin : HostPlugin {
             )
             if (lastTime.isNotBlank()) {
                 hero.addView(
-                    LiquidGlass.text(context, "抄表：$lastTime", 12f, LiquidGlass.textSecondary(context)),
+                    LiquidGlass.text(context, "更新时间：$lastTime", 12f, LiquidGlass.textSecondary(context)),
                 )
             }
             if (statusMsg.isNotBlank()) {
@@ -196,7 +196,7 @@ class UtilitiesPlugin : HostPlugin {
             }
             hero.addView(LiquidGlass.spacer(context, 10))
             hero.addView(
-                LiquidGlass.pillButton(context, "刷新寝室电量", accentOrange) {
+                LiquidGlass.pillButton(context, "刷新电费余额", accentOrange) {
                     if (boundCode.isBlank()) {
                         Toast.makeText(context, "请先在下方选择寝室", Toast.LENGTH_SHORT).show()
                     } else {
@@ -489,16 +489,16 @@ class UtilitiesPlugin : HostPlugin {
 
     private fun buildOverviewWidget(context: Context): View {
         val cachedPower = host?.getString(KEY_CACHE_POWER, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-        val kwh = cachedPower?.optDouble("value", -1.0) ?: -1.0
+        val balance = cachedPower?.optDouble("value", -1.0) ?: -1.0
         val netBal = host?.getString(KEY_CACHE_NET_BALANCE, "").orEmpty()
-        val room = host?.getString(KEY_ROOM_LABEL, "").orEmpty().ifBlank { "水电网" }
-        val low = kwh in 0.0..20.0
+        val room = host?.getString(KEY_ROOM_LABEL, "").orEmpty().ifBlank { "电费余额" }
+        val low = balance in 0.0..20.0
         val fg = LiquidGlass.readableAccent(context, if (low) accentRed else accentOrange)
         return LiquidGlass.unifiedWidget(
             context = context,
             title = room,
-            value = if (kwh >= 0) "${"%.1f".format(kwh)} 度" else "未绑定",
-            subtitle = if (netBal.isNotBlank()) "网费 ¥$netBal" else "",
+            value = if (balance >= 0) "¥${"%.2f".format(balance)}" else "未绑定",
+            subtitle = if (netBal.isNotBlank()) "网费 ¥$netBal" else "电费余额",
             accentColor = accentOrange,
             valueColor = fg,
         )

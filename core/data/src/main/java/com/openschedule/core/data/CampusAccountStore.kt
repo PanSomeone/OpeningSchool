@@ -2,6 +2,8 @@ package com.openschedule.core.data
 
 import android.content.Context
 import android.util.Base64
+import com.openschedule.core.model.Course
+import com.openschedule.core.model.Timetable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -357,6 +359,126 @@ class CampusAccountStore(context: Context) {
             val arrJson = (resp.optJSONArray("data") ?: org.json.JSONArray()).toString()
             prefs.edit().putString(K_EXAMS_JSON, arrJson).apply()
             arrJson
+        }
+    }
+
+    /** 直接使用已登录的统一账号从智慧狮山拉取指定学年学期课表（无需打开浏览器手动选择）。 */
+    suspend fun fetchTimetableFromLion(year: Int, term: Int): Result<Timetable> = withContext(Dispatchers.IO) {
+        val acc = current
+        if (!acc.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("请先在「设置」登录华农统一账号"))
+        }
+        var token = acc.portalToken
+        var jwxt = acc.jwxtToken
+        if (token.isBlank()) {
+            when (val res = loginAndVerify(acc.username, acc.password)) {
+                is CampusLoginResult.Success -> {
+                    token = current.portalToken
+                    jwxt = current.jwxtToken
+                }
+                is CampusLoginResult.MfaRequired -> {
+                    return@withContext Result.failure(IllegalStateException("需在设置完成短信验证 (${res.phone})"))
+                }
+                is CampusLoginResult.Error -> {
+                    return@withContext Result.failure(IllegalStateException(res.message))
+                }
+            }
+        }
+        runCatching {
+            fun requestOnce(pTok: String, jTok: String): JSONObject {
+                val body = JSONObject()
+                    .put("year", year.toString())
+                    .put("term", term.toString())
+                    .put("username", acc.username)
+                    .put("yhm", acc.username)
+                    .put("portalToken", pTok)
+                    .put("jwxtToken", jTok)
+                return postJson("$LION_BASE/timetable", body)
+            }
+
+            var resp = requestOnce(token, jwxt)
+            if (resp.optInt("code", -1) != 2) {
+                when (val relogin = loginAndVerify(acc.username, acc.password)) {
+                    is CampusLoginResult.Success -> {
+                        token = current.portalToken
+                        jwxt = current.jwxtToken
+                        resp = requestOnce(token, jwxt)
+                    }
+                    is CampusLoginResult.MfaRequired -> error("登录态已失效，请在设置完成短信验证")
+                    is CampusLoginResult.Error -> error(relogin.message)
+                }
+            }
+            if (resp.optInt("code", -1) != 2) {
+                error(resp.optString("msg").ifBlank { "课表接口返回异常（code=${resp.optInt("code")}）" })
+            }
+            val newJwxt = resp.optString("token").trim()
+            if (newJwxt.isNotBlank() && newJwxt != current.jwxtToken) {
+                save(
+                    username = current.username,
+                    password = current.password,
+                    portalToken = token,
+                    jwxtToken = newJwxt,
+                    displayName = current.displayName,
+                )
+            }
+
+            val dataObj = resp.optJSONObject("data") ?: JSONObject()
+            val models = dataObj.optJSONArray("timetableModels") ?: org.json.JSONArray()
+            val colorByName = linkedMapOf<String, Int>()
+            val courses = buildList {
+                for (i in 0 until models.length()) {
+                    val m = models.optJSONObject(i) ?: continue
+                    val name = m.optString("name").trim()
+                    if (name.isBlank()) continue
+                    val day = m.optInt("day", 1).coerceIn(1, 7)
+                    val start = m.optInt("start", 1).coerceIn(1, 12)
+                    val step = m.optInt("step", 2).coerceAtLeast(1)
+                    val end = (start + step - 1).coerceIn(start, 12)
+                    val room = m.optString("room").trim()
+                    val teacher = m.optString("teacher").trim()
+                    val weeksArr = m.optJSONArray("weekList")
+                    val weeks = linkedSetOf<Int>()
+                    if (weeksArr != null) {
+                        for (w in 0 until weeksArr.length()) {
+                            val wk = weeksArr.optInt(w, -1)
+                            if (wk in 1..30) weeks.add(wk)
+                        }
+                    }
+                    val color = colorByName.getOrPut(name) {
+                        val rawColor = m.optInt("colorRandom", colorByName.size)
+                        ((rawColor % 16) + 16) % 16
+                    }
+                    add(
+                        Course(
+                            id = "lion_${year}_${term}_${i}_${name.hashCode().and(0xFFFF)}",
+                            name = name,
+                            teacher = teacher,
+                            location = room,
+                            day = day,
+                            startPeriod = start,
+                            endPeriod = end,
+                            weeks = weeks,
+                            color = color,
+                            note = m.optString("weeks").trim(),
+                        ),
+                    )
+                }
+            }
+            if (courses.isEmpty()) {
+                error("该学期（$year-$term）未查询到课程，请尝试切换其他学期")
+            }
+            val semStart = when {
+                year == 2026 && term == 1 -> "2026-08-31"
+                year == 2025 && term == 2 -> "2026-03-02"
+                year == 2025 && term == 1 -> "2025-09-01"
+                else -> ""
+            }
+            Timetable(
+                name = "华农 $year-$term 课表",
+                semesterStart = semStart,
+                totalWeeks = courses.flatMap { it.weeks }.maxOrNull()?.coerceIn(16, 25) ?: 20,
+                courses = courses,
+            )
         }
     }
 

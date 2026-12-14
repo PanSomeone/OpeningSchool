@@ -145,11 +145,11 @@ object WidgetDataHelper {
         val health = readPluginMap(context, "hzau.health")
         val exams = readPluginMap(context, "hzau.exams")
 
-        val roomLabel = util["room_label"].orEmpty().ifBlank { "电费" }
+        val roomLabel = util["room_label"].orEmpty().ifBlank { "电费余额" }
         val powerVal = util["cache_power"]?.let {
             runCatching { JSONObject(it).optDouble("value", -1.0) }.getOrNull()
         } ?: -1.0
-        val powerText = if (powerVal >= 0) "${"%.1f".format(powerVal)}°" else "--"
+        val powerText = if (powerVal >= 0) "¥${"%.2f".format(powerVal)}" else "--"
 
         val netBal = util["cache_net_balance"].orEmpty()
         val netText = if (netBal.isNotBlank()) "¥$netBal" else "--"

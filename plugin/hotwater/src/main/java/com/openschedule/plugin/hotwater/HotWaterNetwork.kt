@@ -86,16 +86,58 @@ private class ClientHeaderInterceptor : Interceptor {
         val endpoint = original.url.encodedPath
             .substringAfter("/api/v1/", original.url.encodedPath)
             .trimStart('/')
-        val applicationType = original.header(HEADER_APPLICATION_TYPE)
+        val primaryType = original.header(HEADER_APPLICATION_TYPE)
             ?: ApiConstants.applicationTypeFor(endpoint)
 
-        return chain.proceed(
+        fun buildWith(userAgent: String, versionCode: String, appType: String) =
             original.newBuilder()
-                .header("user-agent", USER_AGENT)
-                .header(HEADER_VERSION_CODE, ApiConstants.APP_VERSION_CODE)
-                .header(HEADER_APPLICATION_TYPE, applicationType)
-                .build(),
+                .header("user-agent", userAgent)
+                .header(HEADER_VERSION_CODE, versionCode)
+                .header(HEADER_APPLICATION_TYPE, appType)
+                .build()
+
+        var response = chain.proceed(
+            buildWith(USER_AGENT, ApiConstants.APP_VERSION_CODE, primaryType),
         )
+        if (endpoint.startsWith("captcha")) return response
+
+        if (isVersionOrScopeRefusal(response)) {
+            val altType = if (primaryType == ApiConstants.APPLICATION_TYPE_ACCOUNT) {
+                ApiConstants.APPLICATION_TYPE_DEVICE
+            } else {
+                ApiConstants.APPLICATION_TYPE_ACCOUNT
+            }
+            val fallbacks = listOf(
+                Triple(USER_AGENT, ApiConstants.APP_VERSION_CODE, altType),
+                Triple(
+                    ApiConstants.FALLBACK_USER_AGENT,
+                    ApiConstants.FALLBACK_VERSION_CODE,
+                    ApiConstants.APPLICATION_TYPE_ACCOUNT,
+                ),
+                Triple(
+                    ApiConstants.FALLBACK_USER_AGENT,
+                    ApiConstants.FALLBACK_VERSION_CODE,
+                    ApiConstants.APPLICATION_TYPE_DEVICE,
+                ),
+            )
+            for ((ua, ver, appType) in fallbacks) {
+                response.close()
+                response = chain.proceed(buildWith(ua, ver, appType))
+                if (!isVersionOrScopeRefusal(response)) break
+            }
+        }
+        return response
+    }
+
+    private fun isVersionOrScopeRefusal(response: Response): Boolean {
+        val ct = response.header("Content-Type").orEmpty()
+        if (ct.contains("image/", ignoreCase = true)) return false
+        val preview = runCatching { response.peekBody(4096).string() }.getOrNull().orEmpty()
+        if (preview.isBlank() || preview.contains("\"code\":0")) return false
+        return preview.contains("请升级") ||
+            preview.contains("升级最新") ||
+            preview.contains("版本过低") ||
+            preview.contains("\"code\":-21")
     }
 }
 

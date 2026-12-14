@@ -450,11 +450,13 @@ fun AppShell(graph: AppGraph) {
                         builtInImporters = graph.builtInImporters,
                         externalAdapters = graph.externalAdapters,
                         moduleStore = graph.moduleStore,
+                        campusAccountStore = graph.campusAccountStore,
                     )
                 }
                 TimetableScreen(
                     viewModel = viewModel,
                     onOpenSettings = { pluginSettingsId = "timetable" },
+                    onOpenAccountSettings = { openDestination("settings") },
                 )
             },
         ),
@@ -695,6 +697,7 @@ fun AppShell(graph: AppGraph) {
                                     builtInImporters = graph.builtInImporters,
                                     externalAdapters = graph.externalAdapters,
                                     moduleStore = graph.moduleStore,
+                                    campusAccountStore = graph.campusAccountStore,
                                 )
                             }
                             TimetableSettingsScreen(

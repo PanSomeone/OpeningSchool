@@ -88,6 +88,7 @@ class PluginMarketViewModel(
     val downloads: StateFlow<Map<String, MarketDownload>> = _downloads.asStateFlow()
 
     private var catalogJob: Job? = null
+    var onModulesChanged: (() -> Unit)? = null
 
     init {
         refresh()
@@ -147,6 +148,7 @@ class PluginMarketViewModel(
                 onSuccess = { mod ->
                     refreshInstalled()
                     _downloads.update { current -> current - mod.manifest.id }
+                    onModulesChanged?.invoke()
                     AppLog.i("Market", "本地导入模块 ${mod.manifest.id} v${mod.manifest.version}")
                     onDone(Result.success("${mod.manifest.name} (v${mod.manifest.version})"))
                 },
@@ -167,6 +169,7 @@ class PluginMarketViewModel(
                     file.delete()
                     refreshInstalled()
                     _downloads.update { current -> current - plugin.id }
+                    onModulesChanged?.invoke()
                     AppLog.i("Market", "模块 ${plugin.id} 已安装")
                 },
                 onFailure = { error ->
@@ -182,7 +185,27 @@ class PluginMarketViewModel(
 
     fun uninstallModule(id: String) {
         moduleStore.remove(id)
+        _downloads.update { current -> current - id }
         refreshInstalled()
+        onModulesChanged?.invoke()
+    }
+
+    fun uninstallModules(ids: Collection<String>) {
+        val unique = ids.distinct().filter { it in _installed.value }
+        if (unique.isEmpty()) return
+        unique.forEach { id -> moduleStore.remove(id) }
+        _downloads.update { current -> current - unique.toSet() }
+        refreshInstalled()
+        onModulesChanged?.invoke()
+    }
+
+    fun upgradeAll() {
+        val updatableIds = _plugins.value
+            .filter { it.isModule && it.id in _installed.value && hasUpdate(it) }
+            .map { it.id }
+        if (updatableIds.isNotEmpty()) {
+            download(updatableIds)
+        }
     }
 
     fun download(ids: Collection<String>) {
@@ -296,7 +319,7 @@ class PluginMarketViewModel(
         }
     }
 
-    private fun downloadOne(plugin: MarketPlugin) {
+    private suspend fun downloadOne(plugin: MarketPlugin) {
         _downloads.update { it + (plugin.id to MarketDownload.Downloading(0f)) }
         val dir = File(context.cacheDir, "market").apply { mkdirs() }
         val suffix = if (plugin.isModule) "osplugin" else "apk"
@@ -367,6 +390,27 @@ class PluginMarketViewModel(
                 if (!temp.renameTo(target)) {
                     temp.copyTo(target, overwrite = true)
                     temp.delete()
+                }
+                if (plugin.isModule) {
+                    val installRes = moduleStore.install(target, plugin.sha256)
+                    installRes.fold(
+                        onSuccess = {
+                            target.delete()
+                            refreshInstalled()
+                            _downloads.update { it - plugin.id }
+                            viewModelScope.launch(Dispatchers.Main) {
+                                onModulesChanged?.invoke()
+                            }
+                            AppLog.i("Market", "一键安装/升级完成 ${plugin.id} v${plugin.version} <- $sourceUrl")
+                        },
+                        onFailure = { err ->
+                            target.delete()
+                            _downloads.update {
+                                it + (plugin.id to MarketDownload.Failed(err.message ?: "模块安装失败"))
+                            }
+                        },
+                    )
+                    return
                 }
                 _downloads.update {
                     it + (

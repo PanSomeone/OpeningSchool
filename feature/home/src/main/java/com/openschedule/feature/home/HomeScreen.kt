@@ -1,6 +1,10 @@
 package com.openschedule.feature.home
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -211,6 +215,7 @@ fun HomeScreen(
     val todayFinished = allTodayCourses.isNotEmpty() && todayCourses.isEmpty()
 
     var editMode by remember { mutableStateOf(false) }
+    var isDraggingWidget by remember { mutableStateOf(false) }
     var showStylePicker by remember { mutableStateOf(false) }
     var showWeather by remember { mutableStateOf(false) }
     var pickerCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -367,7 +372,7 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberScrollState(), enabled = !isDraggingWidget)
                     .padding(horizontal = 16.dp)
                     .padding(bottom = LocalFloatingNavSpace.current + 24.dp),
             ) {
@@ -383,7 +388,7 @@ fun HomeScreen(
                 )
                 if (editMode && homeStyle == AppSettings.HOME_STYLE_WIDGETS) {
                     Text(
-                        text = "长按拖动，点空白格添加；右上角改大小",
+                        text = "直接拖动换位，点空白格添加；右上角改大小",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 4.dp, top = 4.dp),
@@ -467,6 +472,7 @@ fun HomeScreen(
                             onRemove = { id ->
                                 persist(safeLayout.copy(widgets = safeLayout.widgets.filterNot { it.id == id }))
                             },
+                            onDragActiveChange = { active -> isDraggingWidget = active },
                         )
 
                         if (editMode) {
@@ -600,6 +606,7 @@ private fun HomeCanvas(
     onOpenFolder: (String) -> Unit,
     onMove: (String, Int, Int) -> Unit,
     onRemove: (String) -> Unit,
+    onDragActiveChange: (Boolean) -> Unit = {},
 ) {
     val rows = layout.rows
     val hasWallpaper = LocalWallpaperActive.current
@@ -651,45 +658,47 @@ private fun HomeCanvas(
             layout.widgets.forEach { widget ->
                 val info = meta.firstOrNull { it.type == widget.type }
                 val available = info?.available == true
-                val x = (cellWidth + gap) * widget.col
-                val y = (cellHeight + gap) * widget.row
+                val targetX = (cellWidth + gap) * widget.col
+                val targetY = (cellHeight + gap) * widget.row
+                val x by animateDpAsState(
+                    targetValue = targetX,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "widgetX",
+                )
+                val y by animateDpAsState(
+                    targetValue = targetY,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "widgetY",
+                )
                 val w = cellWidth * widget.colSpan + gap * (widget.colSpan - 1)
                 val h = cellHeight * widget.rowSpan + gap * (widget.rowSpan - 1)
                 val dragging = dragId == widget.id
-                val targetCell = dragTarget
-                val snapTarget = if (dragging && targetCell != null) {
-                    Offset(
-                        x = (targetCell.second - widget.col) * stepX,
-                        y = (targetCell.first - widget.row) * stepY,
-                    )
-                } else {
-                    Offset.Zero
-                }
-                val animatedSnap by animateOffsetAsState(
-                    targetValue = snapTarget,
-                    animationSpec = tween(durationMillis = 110),
-                    label = "widgetDragSnap",
+                val scale by animateFloatAsState(
+                    targetValue = if (dragging) 1.04f else 1f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "widgetDragScale",
                 )
-                val dragTranslation = if (dragging) animatedSnap else Offset.Zero
                 Box(
                     modifier = Modifier
-                        .offset(x = x, y = y)
+                        .offset(x = if (dragging) targetX else x, y = if (dragging) targetY else y)
                         .width(w)
                         .height(h)
-                        .zIndex(if (dragging) 1f else 0f)
+                        .zIndex(if (dragging) 10f else 0f)
                         .graphicsLayer {
-                            translationX = dragTranslation.x
-                            translationY = dragTranslation.y
+                            translationX = if (dragging) dragOffset.x else 0f
+                            translationY = if (dragging) dragOffset.y else 0f
+                            scaleX = scale
+                            scaleY = scale
                         },
                 ) {
                     if (available) {
                         LiquidGlassSurface(
                             cornerRadius = 20.dp,
                             alpha = if (hasWallpaper) 0.92f else 1.0f,
-                            shadowElevation = if (hasWallpaper) 5.dp else 2.dp,
+                            shadowElevation = if (dragging) 14.dp else if (hasWallpaper) 5.dp else 2.dp,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .alpha(if (dragging) 0.9f else 1f),
+                                .alpha(if (dragging) 0.94f else 1f),
                         ) {
                             val fontScale = when {
                                 widget.colSpan == 2 && widget.rowSpan == 2 -> 1.10f
@@ -735,6 +744,8 @@ private fun HomeCanvas(
                                     )
                                     .pointerInput(
                                         widget.id,
+                                        widget.row,
+                                        widget.col,
                                         rows,
                                         stepX,
                                         stepY,
@@ -747,6 +758,7 @@ private fun HomeCanvas(
                                                     HapticFeedbackType.LongPress,
                                                 )
                                                 dragId = widget.id
+                                                onDragActiveChange(true)
                                                 dragStart = widget.row to widget.col
                                                 dragSize = WidgetSize(widget.colSpan, widget.rowSpan)
                                                 dragOffset = Offset.Zero
@@ -761,7 +773,11 @@ private fun HomeCanvas(
                                                 val col = (dragStart.second +
                                                     (dragOffset.x / stepX).roundToInt())
                                                     .coerceIn(0, HomeLayout.COLUMNS - widget.colSpan)
-                                                dragTarget = row to col
+                                                val nextCell = row to col
+                                                if (nextCell != dragTarget) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    dragTarget = nextCell
+                                                }
                                             },
                                             onDragEnd = {
                                                 val target = dragTarget
@@ -774,11 +790,13 @@ private fun HomeCanvas(
                                                 dragId = null
                                                 dragTarget = null
                                                 dragOffset = Offset.Zero
+                                                onDragActiveChange(false)
                                             },
                                             onDragCancel = {
                                                 dragId = null
                                                 dragTarget = null
                                                 dragOffset = Offset.Zero
+                                                onDragActiveChange(false)
                                             },
                                         )
                                     },
@@ -798,10 +816,21 @@ private fun HomeCanvas(
                             Box(
                                 modifier = Modifier
                                     .matchParentSize()
-                                    .pointerInput(widget.id, rows, stepX, stepY, widget.colSpan, widget.rowSpan) {
-                                        detectDragGesturesAfterLongPress(
+                                    .pointerInput(
+                                        widget.id,
+                                        widget.row,
+                                        widget.col,
+                                        rows,
+                                        stepX,
+                                        stepY,
+                                        widget.colSpan,
+                                        widget.rowSpan,
+                                    ) {
+                                        detectDragGestures(
                                             onDragStart = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 dragId = widget.id
+                                                onDragActiveChange(true)
                                                 dragStart = widget.row to widget.col
                                                 dragSize = WidgetSize(widget.colSpan, widget.rowSpan)
                                                 dragOffset = Offset.Zero
@@ -816,7 +845,11 @@ private fun HomeCanvas(
                                                 val col = (dragStart.second +
                                                     (dragOffset.x / stepX).roundToInt())
                                                     .coerceIn(0, HomeLayout.COLUMNS - widget.colSpan)
-                                                dragTarget = row to col
+                                                val nextCell = row to col
+                                                if (nextCell != dragTarget) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    dragTarget = nextCell
+                                                }
                                             },
                                             onDragEnd = {
                                                 val target = dragTarget
@@ -829,11 +862,13 @@ private fun HomeCanvas(
                                                 dragId = null
                                                 dragTarget = null
                                                 dragOffset = Offset.Zero
+                                                onDragActiveChange(false)
                                             },
                                             onDragCancel = {
                                                 dragId = null
                                                 dragTarget = null
                                                 dragOffset = Offset.Zero
+                                                onDragActiveChange(false)
                                             },
                                         )
                                     },
