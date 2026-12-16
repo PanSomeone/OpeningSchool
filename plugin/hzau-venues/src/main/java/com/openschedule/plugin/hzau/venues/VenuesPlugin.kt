@@ -13,6 +13,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.openschedule.plugin.hzau.shared.HzauApiException
 import com.openschedule.plugin.hzau.shared.HzauParsers
 import com.openschedule.plugin.hzau.shared.HzauPublicClient
 import com.openschedule.plugin.hzau.shared.LiquidGlass
@@ -98,12 +99,20 @@ class VenuesPlugin : HostPlugin {
         return fetched
     }
 
+    private fun isAuthError(err: Throwable): Boolean {
+        val code = (err as? HzauApiException)?.code
+        if (code != null && code in AUTH_ERROR_CODES) return true
+        val msg = err.message.orEmpty()
+        return msg.contains("过期") || msg.contains("失效") || msg.contains("重新登录") ||
+            msg.contains("未登录") || msg.contains("401") || msg.contains("token", ignoreCase = true)
+    }
+
     private fun <T> withVenueToken(block: (String) -> T): T {
         val first = ensureVenueToken(forceRelogin = false)
         return try {
             block(first)
         } catch (err: Exception) {
-            if (err.message?.contains("请求过快") == true) throw err
+            if (!isAuthError(err)) throw err
             val fresh = ensureVenueToken(forceRelogin = true)
             block(fresh)
         }
@@ -282,7 +291,13 @@ class VenuesPlugin : HostPlugin {
                         work = {
                             withVenueToken { tok ->
                                 val uid = resolveVenueUserId(tok)
-                                HzauPublicClient.addVenueMultiReserve(tok, uid, picks)
+                                HzauPublicClient.addVenueMultiReserve(
+                                    token = tok,
+                                    userId = uid,
+                                    selections = picks,
+                                    singleReserveNum = scene.singleReserveNum,
+                                    sysNo = scene.sysNo,
+                                )
                             }
                         },
                         onSuccess = {
@@ -1081,6 +1096,10 @@ class VenuesPlugin : HostPlugin {
     }
 
     companion object {
+        private val AUTH_ERROR_CODES = setOf(
+            300, 301, 401, 1030002,
+            1130001, 1130002, 1130008, 1130009, 11300011, 11300012, 11300013,
+        )
         private const val KEY_VENUE_TOKEN = "venue_token"
         private const val KEY_VENUE_USER_ID = "venue_user_id"
         private const val KEY_LAST_SCENE_COUNT = "venue_scene_count"

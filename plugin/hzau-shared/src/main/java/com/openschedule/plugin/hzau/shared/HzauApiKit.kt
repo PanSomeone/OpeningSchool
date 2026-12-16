@@ -588,6 +588,7 @@ object HzauPublicClient {
                 relatedType = det?.optString("relatedType").orEmpty().ifBlank { "DEV" },
                 sceneUseTypeInt = useTypeInt,
                 singleReserveNum = det?.optInt("singleReserveNum", 2) ?: 2,
+                sysNo = det?.optInt("sysNo", 100)?.takeIf { it > 0 } ?: 100,
                 introText = cleanIntro,
             )
         }
@@ -636,11 +637,12 @@ object HzauPublicClient {
         )
         val code = resp.optInt("code", -1)
         if (code != 0) {
+            val errCode = resp.optInt("errorCode", code)
             val msg = resp.optString("message").ifBlank { resp.optString("msg") }
             if (msg.contains("over limit", ignoreCase = true)) {
-                throw HzauApiException("请求过快，请稍等 1 秒后重试")
+                throw HzauApiException("请求过快，请稍等 1 秒后重试", errCode)
             }
-            throw HzauApiException(msg.ifBlank { "加载场地时段失败（code=$code）" })
+            throw HzauApiException(msg.ifBlank { "加载场地时段失败（code=$code）" }, errCode)
         }
         val arr = resp.optJSONArray("data")
             ?: resp.optJSONObject("data")?.optJSONArray("records")
@@ -702,8 +704,11 @@ object HzauPublicClient {
             deployUuid = brief?.optJSONObject("data")?.optString("deployUuid").orEmpty().trim()
         }
 
-        val formParam = JSONObject().put("formId", court.formUuid)
-        if (deployUuid.isNotBlank()) formParam.put("deployUuid", deployUuid)
+        val formParam = JSONObject()
+            .put("formId", court.formUuid)
+            .put("deployUuid", deployUuid)
+            .put("variables", JSONObject())
+            .put("chooseCandidates", JSONObject())
 
         val members = JSONArray()
         if (resolvedUid.isNotBlank()) members.put(resolvedUid)
@@ -718,6 +723,7 @@ object HzauPublicClient {
             .put("resvMember", members)
             .put("resvKind", "CURRENT_RESERVE")
             .put("payType", "PAY_ONLINE")
+            .put("purchaseUuid", "")
             .put("formParam", formParam)
             .put("captcha", "")
 
@@ -730,15 +736,16 @@ object HzauPublicClient {
         )
         val code = resp.optInt("code", -1)
         if (code != 0) {
+            val errCode = resp.optInt("errorCode", code)
             val msg = resp.optString("message").ifBlank { resp.optString("msg") }
-            throw HzauApiException(msg.ifBlank { "提交预约失败（code=$code）" })
+            throw HzauApiException(msg.ifBlank { "提交预约失败（code=$code）" }, errCode)
         }
         val resvIds = resp.optJSONObject("data")?.optJSONArray("resvIds")
         if (resvIds != null && resvIds.length() > 0 && resolvedUid.isNotBlank()) {
             runCatching {
                 queryVenue(
                     token = token,
-                    path = "/api/reserve/orderCheck",
+                    path = "/resv/order/check",
                     method = "POST",
                     body = JSONObject().put("resvUuidList", resvIds).put("userId", resolvedUid),
                     apiVersion = "2.0.0",
@@ -748,15 +755,17 @@ object HzauPublicClient {
         return resp
     }
 
-    /** v2.0.0 多场次连选提交预约（/api/reserve/addMultiReserve，与官网一致支持同场或跨场连约 2 场）。 */
+    /** v2.0.0 提交运动场馆预约（与官网 chunk-602a21f0 完全一致：singleReserveNum != 1 时统一走 addMultiReserve）。 */
     fun addVenueMultiReserve(
         token: String,
         userId: String,
         selections: List<Pair<HzauParsers.VenueCourt, HzauParsers.VenueSession>>,
+        singleReserveNum: Int = 2,
+        sysNo: Int = 100,
     ): JSONObject {
         if (selections.isEmpty()) throw HzauApiException("请先选择至少一个场次")
         val resolvedUid = ensureVenueInternalUserId(token, userId)
-        if (selections.size == 1) {
+        if (singleReserveNum == 1 && selections.size == 1) {
             val (c, s) = selections.first()
             return addVenueReserve(token, resolvedUid, c, s)
         }
@@ -798,8 +807,11 @@ object HzauPublicClient {
             multiArr.put(item)
         }
 
-        val formParam = JSONObject().put("formId", firstCourt.formUuid)
-        if (deployUuid.isNotBlank()) formParam.put("deployUuid", deployUuid)
+        val formParam = JSONObject()
+            .put("formId", firstCourt.formUuid)
+            .put("deployUuid", deployUuid)
+            .put("variables", JSONObject())
+            .put("chooseCandidates", JSONObject())
         val members = JSONArray()
         if (resolvedUid.isNotBlank()) members.put(resolvedUid)
 
@@ -808,9 +820,10 @@ object HzauPublicClient {
             .put("multiSiteSessionReserve", multiArr)
             .put("resvMember", members)
             .put("payType", "PAY_ONLINE")
+            .put("purchaseUuid", "")
             .put("formParam", formParam)
             .put("captcha", "")
-            .put("sysNo", 100)
+            .put("sysNo", sysNo.takeIf { it > 0 } ?: 100)
 
         val resp = queryVenue(
             token = token,
@@ -821,8 +834,9 @@ object HzauPublicClient {
         )
         val code = resp.optInt("code", -1)
         if (code != 0) {
+            val errCode = resp.optInt("errorCode", code)
             val msg = resp.optString("message").ifBlank { resp.optString("msg") }
-            throw HzauApiException(msg.ifBlank { "提交预约失败（code=$code）" })
+            throw HzauApiException(msg.ifBlank { "提交预约失败（code=$code）" }, errCode)
         }
         val resvIds = resp.optJSONArray("data")
             ?: resp.optJSONObject("data")?.optJSONArray("resvIds")
@@ -830,7 +844,7 @@ object HzauPublicClient {
             runCatching {
                 queryVenue(
                     token = token,
-                    path = "/api/reserve/orderCheck",
+                    path = "/resv/order/check",
                     method = "POST",
                     body = JSONObject().put("resvUuidList", resvIds).put("userId", resolvedUid),
                     apiVersion = "2.0.0",
@@ -1498,6 +1512,7 @@ object HzauParsers {
         val relatedType: String = "DEV",
         val sceneUseTypeInt: Int = 2,
         val singleReserveNum: Int = 2,
+        val sysNo: Int = 100,
         val introText: String = "",
     ) {
         val isPerPerson: Boolean get() = (sceneUseTypeInt and 4) != 0

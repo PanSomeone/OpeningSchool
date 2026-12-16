@@ -2,7 +2,7 @@
   "id": "hzau.venues",
   "name": "智慧场馆预约",
   "description": "东体育馆羽毛球、乒乓球、网球与游泳实时场次余量、学生价查询与一键预约。",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "apiVersion": 2,
   "type": "native",
   "entry": "classes.dex",

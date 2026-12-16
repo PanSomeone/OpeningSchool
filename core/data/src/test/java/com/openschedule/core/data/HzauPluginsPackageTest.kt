@@ -48,7 +48,7 @@ class HzauPluginsPackageTest {
         "hzau.freeroom" to ("2.2.1" to "com.openschedule.plugin.hzau.freeroom.FreeRoomPlugin"),
         "hzau.library" to ("2.2.0" to "com.openschedule.plugin.hzau.library.LibraryPlugin"),
         "hzau.exams" to ("2.3.0" to "com.openschedule.plugin.hzau.exams.ExamsPlugin"),
-        "hzau.venues" to ("2.3.1" to "com.openschedule.plugin.hzau.venues.VenuesPlugin"),
+        "hzau.venues" to ("2.3.2" to "com.openschedule.plugin.hzau.venues.VenuesPlugin"),
         "hzau.affairs" to ("2.2.0" to "com.openschedule.plugin.hzau.affairs.AffairsAndGuidePlugin"),
     )
 
