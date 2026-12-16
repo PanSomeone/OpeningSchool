@@ -66,6 +66,13 @@ class UtilitiesPlugin : HostPlugin {
     private fun credentials(): Pair<String, String> =
         host?.getString("campus.username", "").orEmpty() to host?.getString("campus.password", "").orEmpty()
 
+    private fun casTgc(): String = host?.getString("campus.cas_tgc", "").orEmpty()
+
+    private fun hasCasAuth(): Boolean {
+        val (u, p) = credentials()
+        return casTgc().isNotBlank() || (u.isNotBlank() && p.isNotBlank())
+    }
+
     // ---------------------------------------------------------------- 页面 1：寝室电费（下拉框选房）
 
     private fun buildDormPowerScreen(context: Context): View {
@@ -278,7 +285,8 @@ class UtilitiesPlugin : HostPlugin {
 
         fun syncNetwork() {
             val (u, p) = credentials()
-            if (u.isBlank() || p.isBlank()) {
+            val tgc = casTgc()
+            if (tgc.isBlank() && (u.isBlank() || p.isBlank())) {
                 LiquidGlass.openSettingsLogin(context, host)
                 return
             }
@@ -287,7 +295,7 @@ class UtilitiesPlugin : HostPlugin {
             LiquidGlass.runAsync(
                 work = {
                     val cas = HzauCasSession()
-                    cas.login(u, p)
+                    cas.loginOrRestore(u, p, tgc)
                     val tables = cas.fetchNetworkTables()
                     val outer = JSONArray()
                     tables.forEach { tbl ->
@@ -432,12 +440,13 @@ class UtilitiesPlugin : HostPlugin {
             holder.addView(fallbackBtn)
 
             val (u, p) = credentials()
-            if (idx == 0 && u.isNotBlank() && p.isNotBlank()) {
+            val tgc = casTgc()
+            if (idx == 0 && (tgc.isNotBlank() || (u.isNotBlank() && p.isNotBlank()))) {
                 // 网费：后台 CAS 登录 zizhu.hzau.edu.cn 并把已授权 Cookie 注入应用内 WebView
                 LiquidGlass.runAsync(
                     work = {
                         val cas = HzauCasSession()
-                        cas.login(u, p)
+                        cas.loginOrRestore(u, p, tgc)
                         cas.request("GET", "https://zizhu.hzau.edu.cn/sso/ids")
                         cas.cookiesForUrl("https://zizhu.hzau.edu.cn/pays")
                     },

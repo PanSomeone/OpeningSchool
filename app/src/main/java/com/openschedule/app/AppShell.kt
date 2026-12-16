@@ -140,6 +140,37 @@ fun AppShell(graph: AppGraph) {
     val updateViewModel = rememberedViewModel(UpdateViewModel::class.java, "update") {
         UpdateViewModel(context.applicationContext)
     }
+    val autoMarketViewModel = rememberedViewModel(PluginMarketViewModel::class.java, "market_auto") {
+        PluginMarketViewModel(
+            context = context.applicationContext,
+            moduleStore = graph.moduleStore,
+            autoRefresh = false,
+        )
+    }
+    LaunchedEffect(autoMarketViewModel) {
+        autoMarketViewModel.onModulesChanged = {
+            graph.nativePlugins.refresh()
+            WidgetUpdater.refreshAll(context)
+        }
+    }
+    val currentVersionCode = remember(context) { appVersionCode(context) }
+    LaunchedEffect(settings.autoUpdatePlugins, currentVersionCode) {
+        if (settings.autoUpdatePlugins) {
+            autoMarketViewModel.autoUpgradeInstalledIfNeeded(
+                currentVersionCode = currentVersionCode,
+                enabled = true,
+                onUpgraded = { upgraded ->
+                    graph.nativePlugins.refresh()
+                    WidgetUpdater.refreshAll(context)
+                    Toast.makeText(
+                        context,
+                        "已自动更新 ${upgraded.size} 个插件",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+            )
+        }
+    }
     val updateState by updateViewModel.state.collectAsStateWithLifecycle()
     val ignoredVersion by updateViewModel.ignoredVersion.collectAsStateWithLifecycle()
     val ignoredUntil by updateViewModel.ignoredUntil.collectAsStateWithLifecycle()
@@ -236,6 +267,7 @@ fun AppShell(graph: AppGraph) {
     val pluginStates by graph.pluginRuntime.states.collectAsStateWithLifecycle()
     val moduleWidgets by graph.pluginRuntime.homeWidgets.collectAsStateWithLifecycle()
     val nativePlugins by graph.nativePlugins.plugins.collectAsStateWithLifecycle()
+    val installedModules by graph.moduleStore.modules.collectAsStateWithLifecycle()
 
     val homeViewModel = rememberedViewModel(HomeViewModel::class.java, "home") {
         HomeViewModel(graph.timetableStore, graph.weatherStore)
@@ -422,16 +454,24 @@ fun AppShell(graph: AppGraph) {
                     onOpenApp = { key ->
                         when {
                             key.startsWith("native:") -> {
-                                openModuleId = null
-                                pluginSettingsId = null
-                                wallpaperOpen = false
-                                openNativeId = key.removePrefix("native:")
+                                if (settings.nav.any { it.id == key && it.visible }) {
+                                    openDestination(key)
+                                } else {
+                                    openModuleId = null
+                                    pluginSettingsId = null
+                                    wallpaperOpen = false
+                                    openNativeId = key.removePrefix("native:")
+                                }
                             }
                             key.startsWith("mod:") -> {
-                                openNativeId = null
-                                pluginSettingsId = null
-                                wallpaperOpen = false
-                                openModuleId = key.removePrefix("mod:")
+                                if (settings.nav.any { it.id == key && it.visible }) {
+                                    openDestination(key)
+                                } else {
+                                    openNativeId = null
+                                    pluginSettingsId = null
+                                    wallpaperOpen = false
+                                    openModuleId = key.removePrefix("mod:")
+                                }
                             }
                             else -> openDestination(key)
                         }
@@ -505,13 +545,37 @@ fun AppShell(graph: AppGraph) {
                         wallpaperOpen = false
                         openModuleId = null
                     },
-                    onOpenModule = { id -> openModuleId = id },
+                    onOpenModule = { id ->
+                        val destId = "mod:$id"
+                        if (settings.nav.any { it.id == destId && it.visible }) {
+                            openDestination(destId)
+                        } else {
+                            openModuleId = id
+                        }
+                    },
                     onCanOpenModule = { id -> moduleScreens.containsKey(id) },
                     nativePlugins = nativePlugins,
                     onToggleNative = { id, enabled ->
                         graph.nativePlugins.setEnabled(id, enabled)
+                        if (!enabled) {
+                            val destId = "native:$id"
+                            graph.settingsStore.update { current ->
+                                current.copy(
+                                    nav = current.nav.map { slot ->
+                                        if (slot.id == destId) slot.copy(visible = false) else slot
+                                    },
+                                )
+                            }
+                        }
                     },
-                    onOpenNative = { id -> openNativeId = id },
+                    onOpenNative = { id ->
+                        val destId = "native:$id"
+                        if (settings.nav.any { it.id == destId && it.visible }) {
+                            openDestination(destId)
+                        } else {
+                            openNativeId = id
+                        }
+                    },
                     onRefreshNative = { graph.nativePlugins.refresh() },
                     onOpenPluginSettings = { pluginSettingsId = it },
                     onOpenSettings = {
@@ -530,9 +594,18 @@ fun AppShell(graph: AppGraph) {
                 val viewModel = rememberedViewModel(SettingsViewModel::class.java, "settings") {
                     SettingsViewModel(graph.settingsStore)
                 }
+                val activeDynamicIds = buildSet {
+                    nativePlugins
+                        .filter { it.status == NativePluginRuntime.Status.Active && it.screens.isNotEmpty() }
+                        .forEach { add("native:${it.id}") }
+                    moduleScreens.keys.forEach { add("mod:$it") }
+                }
+                val inactiveDynamicNavIds = settings.nav
+                    .map { it.id }
+                    .filter { (it.startsWith("native:") || it.startsWith("mod:")) && it !in activeDynamicIds }
                 SettingsScreen(
                     viewModel = viewModel,
-                    hiddenPluginIds = settings.disabledPlugins,
+                    hiddenPluginIds = settings.disabledPlugins + inactiveDynamicNavIds,
                     announcementStore = graph.announcementStore,
                     updateViewModel = updateViewModel,
                     campusAccountStore = graph.campusAccountStore,
@@ -543,22 +616,92 @@ fun AppShell(graph: AppGraph) {
                 )
             },
         ),
-    )
+    ) + nativePlugins
+        .filter { it.status == NativePluginRuntime.Status.Active && it.screens.isNotEmpty() }
+        .mapIndexed { idx, plugin ->
+            val destId = "native:${plugin.id}"
+            PluginDestination(
+                id = destId,
+                label = defaultPluginNavLabel(plugin.id, plugin.label),
+                iconKey = plugin.iconKey.ifBlank { "extension" },
+                defaultOrder = 10 + idx,
+                visibleByDefault = false,
+                pluginId = destId,
+                content = {
+                    NativePluginScreen(
+                        plugin = plugin,
+                        onCreateView = { screenId ->
+                            graph.nativePlugins.createScreenView(
+                                plugin.id,
+                                screenId,
+                                context,
+                            )
+                        },
+                        onRetry = { graph.nativePlugins.refresh() },
+                        onBack = null,
+                    )
+                },
+            )
+        } + moduleScreens.entries
+        .sortedBy { it.key }
+        .mapIndexed { idx, (modId, modScreen) ->
+            val destId = "mod:$modId"
+            PluginDestination(
+                id = destId,
+                label = modScreen.screen.title.ifBlank { modId }.take(6),
+                iconKey = "extension",
+                defaultOrder = 100 + idx,
+                visibleByDefault = false,
+                pluginId = destId,
+                content = {
+                    ModuleScreen(
+                        pluginId = modId,
+                        screen = modScreen.screen,
+                        onAction = { action ->
+                            graph.pluginRuntime.dispatchAction(modId, action)
+                        },
+                        onBack = null,
+                    )
+                },
+            )
+        }
 
-    // Merges the destinations compiled into this build into the saved nav, so a
-    // new plugin appears once and a user's order/hidden flags survive updates.
-    LaunchedEffect(Unit) {
+    // Merges built-in and installed plugin destinations into the saved nav, preserving
+    // user order/visibility/labels/icons across app restarts and plugin updates.
+    val installedModuleIds = remember(installedModules, nativePlugins) {
+        buildSet {
+            installedModules.forEach { add(it.manifest.id) }
+            nativePlugins.forEach { add(it.id) }
+        }
+    }
+    val destinationIds = destinations.map { it.id }
+    LaunchedEffect(destinationIds, installedModuleIds) {
         graph.settingsStore.update { current ->
             val saved = current.nav.associateBy { it.id }
-            val merged = destinations.map { destination ->
-                saved[destination.id] ?: NavSlot(
-                    id = destination.id,
-                    label = destination.label,
-                    visible = destination.visibleByDefault,
-                    order = destination.defaultOrder,
-                    iconKey = destination.iconKey,
-                )
-            }.sortedBy { it.order }
+            val activeById = destinations.associateBy { it.id }
+            val retainedSaved = current.nav.filter { slot ->
+                when {
+                    slot.id in activeById -> true
+                    slot.id.startsWith("native:") -> slot.id.removePrefix("native:") in installedModuleIds
+                    slot.id.startsWith("mod:") -> slot.id.removePrefix("mod:") in installedModuleIds
+                    else -> false
+                }
+            }
+            val retainedIds = retainedSaved.mapTo(mutableSetOf()) { it.id }
+            val nextOrderBase = (retainedSaved.maxOfOrNull { it.order } ?: -1) + 1
+            val newlyAdded = destinations
+                .filter { it.id !in retainedIds }
+                .mapIndexed { idx, destination ->
+                    saved[destination.id] ?: NavSlot(
+                        id = destination.id,
+                        label = destination.label,
+                        visible = destination.visibleByDefault,
+                        order = if (retainedSaved.isEmpty()) destination.defaultOrder else nextOrderBase + idx,
+                        iconKey = destination.iconKey,
+                    )
+                }
+            val merged = (retainedSaved + newlyAdded)
+                .sortedBy { it.order }
                 .mapIndexed { index, slot ->
                     val normalized = slot.copy(order = index)
                     if (normalized.id == "settings") normalized.copy(visible = true) else normalized
@@ -728,7 +871,9 @@ fun AppShell(graph: AppGraph) {
                 opacity = settings.navOpacity,
                 badgedIds = if (showUpdateDot) setOf("settings") else emptySet(),
                 onSelect = { id ->
-                    if (openNativeId != null) WidgetUpdater.refreshAll(context)
+                    if (openNativeId != null || active.id.startsWith("native:")) {
+                        WidgetUpdater.refreshAll(context)
+                    }
                     openDestination(id)
                 },
                 modifier = Modifier
@@ -905,7 +1050,7 @@ private fun NativePluginScreen(
     plugin: NativePluginRuntime.PluginInfo?,
     onCreateView: (String) -> android.view.View?,
     onRetry: () -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
 ) {
     val screens = plugin?.screens.orEmpty()
     var selected by rememberSaveable(plugin?.id) { mutableStateOf(0) }
@@ -914,9 +1059,11 @@ private fun NativePluginScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(
             title = plugin?.label ?: "原生插件",
-            leading = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            leading = onBack?.let { back ->
+                {
+                    IconButton(onClick = back) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
                 }
             },
         )
@@ -986,8 +1133,8 @@ private fun NativePluginScreen(
                     }
                 }
             } else {
-                // Keyed on the screen id so switching tabs rebuilds a fresh view.
-                androidx.compose.runtime.key(screens[index].id) {
+                // Keyed on plugin + screen id so switching tabs or plugins rebuilds a fresh view.
+                androidx.compose.runtime.key(plugin?.id, screens[index].id) {
                     NativePluginView(
                         factory = { onCreateView(screens[index].id) },
                         modifier = Modifier.fillMaxSize(),
@@ -1003,17 +1150,19 @@ private fun ModuleScreen(
     pluginId: String,
     screen: com.openschedule.core.plugin.PluginScreen?,
     onAction: (String) -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(
             title = screen?.title?.ifBlank { null } ?: "插件页面",
-            leading = {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回",
-                    )
+            leading = onBack?.let { back ->
+                {
+                    IconButton(onClick = back) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回",
+                        )
+                    }
                 }
             },
         )
@@ -1331,6 +1480,37 @@ private fun <T : ViewModel> rememberedViewModel(modelClass: Class<T>, key: Strin
     }
     return viewModel(modelClass = modelClass, key = key, factory = factory)
 }
+
+private fun defaultPluginNavLabel(pluginId: String, fullLabel: String): String = when (pluginId) {
+    "hzau.health" -> "健康云"
+    "hzau.utilities" -> "水电网"
+    "hzau.mobility" -> "出行充电"
+    "hzau.calendar" -> "校历"
+    "hzau.exams" -> "考试成绩"
+    "hzau.venues" -> "智慧场馆"
+    "hzau.library" -> "图书馆"
+    "hzau.freeroom" -> "空教室"
+    "hzau.affairs" -> "生活指南"
+    else -> fullLabel.trim().take(6).ifBlank { pluginId }
+}
+
+private fun appVersionCode(context: Context): Long = runCatching {
+    val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.PackageInfoFlags.of(0),
+        )
+    } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0)
+    }
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        info.longVersionCode
+    } else {
+        @Suppress("DEPRECATION")
+        info.versionCode.toLong()
+    }
+}.getOrDefault(0L)
 
 private fun addCourseFromPlugin(
     payloadJson: String,

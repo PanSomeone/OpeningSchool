@@ -240,8 +240,8 @@ class MobilityPlugin : HostPlugin {
                 empty.addView(
                     LiquidGlass.text(
                         context,
-                        "还没有关注的充电桩。切换到「全部」或对应园区，点按站点右侧「☆ 关注」即可固定置顶并在主页/桌面小组件仅显示关注站点。",
-                        13.5f,
+                        "暂无关注充电桩",
+                        14f,
                         LiquidGlass.textSecondary(context),
                     ),
                 )
@@ -496,7 +496,7 @@ class MobilityPlugin : HostPlugin {
 
         fun load(silent: Boolean = false) {
             if (!silent) {
-                statusMsg = "正在同步校巴实时位置..."
+                statusMsg = "同步中..."
                 render()
             }
             LiquidGlass.runAsync(
@@ -669,7 +669,7 @@ class MobilityPlugin : HostPlugin {
                     ).apply { bottomMargin = LiquidGlass.dp(context, 10) }
                 }
                 etaCard.addView(
-                    LiquidGlass.text(context, "预计到站 · 本机估算", 12.5f, Color.parseColor("#DCFCE7")),
+                    LiquidGlass.text(context, "预计到站", 13f, Color.parseColor("#DCFCE7")),
                 )
                 val best = busStats.firstOrNull()
                 if (best != null) {
@@ -692,27 +692,26 @@ class MobilityPlugin : HostPlugin {
                         ),
                     )
                     etaCard.addView(row)
-                    val upd = if (lastUpdated.isNotBlank()) " · $lastUpdated 更新" else ""
+                    val upd = if (lastUpdated.isNotBlank()) " · $lastUpdated" else ""
                     etaCard.addView(
                         LiquidGlass.text(
                             context,
-                            "${routeBuses.size} 辆在线 · 每 15 秒自动刷新$upd",
-                            12f,
+                            "${routeBuses.size} 辆在线$upd",
+                            12.5f,
                             Color.parseColor("#BBF7D0"),
                         ),
                     )
                 } else {
                     etaCard.addView(
-                        LiquidGlass.text(context, "暂无在线运营校巴", 20f, Color.WHITE, bold = true)
+                        LiquidGlass.text(context, "暂无在线校巴", 20f, Color.WHITE, bold = true)
                             .apply { setPadding(0, LiquidGlass.dp(context, 4), 0, LiquidGlass.dp(context, 4)) },
                     )
                     val allOnline = vehicles.size
-                    val hint = if (allOnline > 0) {
-                        "全校其他线路共 $allOnline 辆在线，可切换上方线路查看"
-                    } else {
-                        "当前时段暂无车辆发车或定位上报"
+                    if (allOnline > 0) {
+                        etaCard.addView(
+                            LiquidGlass.text(context, "其他线路 $allOnline 辆在线", 12.5f, Color.parseColor("#BBF7D0")),
+                        )
                     }
-                    etaCard.addView(LiquidGlass.text(context, hint, 12f, Color.parseColor("#BBF7D0")))
                 }
                 holder.addView(etaCard)
 
@@ -822,12 +821,12 @@ class MobilityPlugin : HostPlugin {
                                 bold = true,
                             ),
                         )
-                        val tmPart = if (bus.timeText.isNotBlank()) " · 定位 ${bus.timeText}" else ""
+                        val tmPart = if (bus.timeText.isNotBlank()) " · ${bus.timeText}" else ""
                         col.addView(
                             LiquidGlass.text(
                                 context,
-                                "距站点直线约 ${nearInfo.second} 米 · ${"%.0f".format(bus.speedKmh)} km/h$tmPart",
-                                12f,
+                                "${nearInfo.second} m · ${"%.0f".format(bus.speedKmh)} km/h$tmPart",
+                                12.5f,
                                 LiquidGlass.textSecondary(context),
                             ),
                         )

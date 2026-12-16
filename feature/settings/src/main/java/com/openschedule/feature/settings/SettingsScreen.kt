@@ -11,9 +11,16 @@ import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,11 +29,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -35,7 +44,9 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -68,22 +79,31 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -101,6 +121,7 @@ import com.openschedule.core.ui.ScreenHeader
 import com.openschedule.core.ui.SectionTitle
 import com.openschedule.core.ui.SettingsCard
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -136,6 +157,9 @@ fun SettingsScreen(
     var exportingLog by remember { mutableStateOf(false) }
     var showSponsor by remember { mutableStateOf(false) }
     var showUpdate by remember { mutableStateOf(false) }
+    var navExpanded by remember { mutableStateOf(false) }
+    var isDraggingNav by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     val updateState by updateViewModel.state.collectAsStateWithLifecycle()
     val wallpaperStatus = when {
@@ -177,7 +201,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState, enabled = !isDraggingNav)
                     .padding(horizontal = 16.dp)
                     .padding(bottom = LocalFloatingNavSpace.current + 24.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -242,121 +266,75 @@ fun SettingsScreen(
 
             SectionTitle("底部导航 $visibleCount/$MAX_NAV_SLOTS")
             SettingsCard {
-                if (nav.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { navExpanded = !navExpanded }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "暂无可配置项",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "导航项与排序",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$visibleCount/$MAX_NAV_SLOTS",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 14.dp),
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                    Icon(
+                        imageVector = if (navExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = if (navExpanded) "收起" else "展开",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                nav.forEachIndexed { index, slot ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { iconPickerFor = slot }) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                            ) {
-                                Box(
-                                    modifier = Modifier.size(36.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = NavIcons.icon(slot.iconKey),
-                                        contentDescription = "更换图标",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { renaming = slot }
-                                .padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = slot.label.ifBlank { slot.id },
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(
-                                imageVector = Icons.Filled.Edit,
-                                contentDescription = "重命名",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .padding(start = 6.dp)
-                                    .size(14.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.moveNav(slot.id, -1) },
-                            enabled = index > 0,
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.KeyboardArrowUp,
-                                contentDescription = "上移",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.moveNav(slot.id, 1) },
-                            enabled = index < nav.lastIndex,
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.KeyboardArrowDown,
-                                contentDescription = "下移",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        if (slot.id == "settings") {
-                            Text(
-                                text = "固定",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 8.dp, end = 4.dp),
-                            )
-                        } else {
-                            Switch(
-                                checked = slot.visible,
-                                onCheckedChange = { viewModel.setNavVisible(slot.id, it) },
-                                enabled = slot.visible || visibleCount < MAX_NAV_SLOTS,
-                                modifier = Modifier.padding(start = 4.dp),
-                            )
-                        }
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                var opacity by remember(settings.navOpacity) {
-                    mutableFloatStateOf(settings.navOpacity)
-                }
-                Column(modifier = Modifier.padding(vertical = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("透明度", style = MaterialTheme.typography.bodyLarge)
-                        Spacer(Modifier.weight(1f))
+                if (navExpanded) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    if (nav.isEmpty()) {
                         Text(
-                            text = "${(opacity * 100).roundToInt()}%",
+                            text = "暂无可配置项",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 14.dp),
+                        )
+                    } else {
+                        NavReorderList(
+                            items = nav,
+                            visibleCount = visibleCount,
+                            onPickIcon = { iconPickerFor = it },
+                            onRename = { renaming = it },
+                            onToggleVisible = { id, checked ->
+                                viewModel.setNavVisible(id, checked, hiddenPluginIds)
+                            },
+                            onReorder = { orderedIds -> viewModel.reorderNav(orderedIds) },
+                            onDraggingChange = { dragging -> isDraggingNav = dragging },
                         )
                     }
-                    Slider(
-                        value = opacity,
-                        onValueChange = { opacity = it },
-                        onValueChangeFinished = {
-                            viewModel.update { it.copy(navOpacity = opacity) }
-                        },
-                        valueRange = com.openschedule.core.model.AppSettings.MIN_NAV_OPACITY..1f,
-                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    var opacity by remember(settings.navOpacity) {
+                        mutableFloatStateOf(settings.navOpacity)
+                    }
+                    Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("透明度", style = MaterialTheme.typography.bodyLarge)
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "${(opacity * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Slider(
+                            value = opacity,
+                            onValueChange = { opacity = it },
+                            onValueChangeFinished = {
+                                viewModel.update { it.copy(navOpacity = opacity) }
+                            },
+                            valueRange = com.openschedule.core.model.AppSettings.MIN_NAV_OPACITY..1f,
+                        )
+                    }
                 }
                 }
 
@@ -508,6 +486,33 @@ fun SettingsScreen(
                     },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Extension,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "自动更新插件",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 10.dp),
+                    )
+                    Switch(
+                        checked = settings.autoUpdatePlugins,
+                        onCheckedChange = { enabled ->
+                            viewModel.update { it.copy(autoUpdatePlugins = enabled) }
+                        },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 AboutRow(
                     icon = Icons.Filled.Favorite,
                     title = "赞助",
@@ -576,6 +581,250 @@ fun SettingsScreen(
 }
 
 private enum class SponsorPlatform { WECHAT, ALIPAY }
+
+@Composable
+private fun NavReorderList(
+    items: List<NavSlot>,
+    visibleCount: Int,
+    onPickIcon: (NavSlot) -> Unit,
+    onRename: (NavSlot) -> Unit,
+    onToggleVisible: (String, Boolean) -> Unit,
+    onReorder: (List<String>) -> Unit,
+    onDraggingChange: (Boolean) -> Unit,
+) {
+    val rowHeight = 58.dp
+    val handleWidth = 40.dp
+    val density = LocalDensity.current
+    val rowHeightPx = with(density) { rowHeight.toPx() }
+    val haptic = LocalHapticFeedback.current
+
+    var localOrder by remember { mutableStateOf(items) }
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var dragTopPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(items, draggingId) {
+        if (draggingId == null) {
+            localOrder = items
+        }
+    }
+    LaunchedEffect(draggingId) {
+        onDraggingChange(draggingId != null)
+    }
+
+    val currentOrder by rememberUpdatedState(localOrder)
+    val currentOnReorder by rememberUpdatedState(onReorder)
+
+    fun startDragAtY(touchY: Float) {
+        val list = currentOrder
+        if (list.size <= 1) return
+        val idx = (touchY / rowHeightPx).toInt().coerceIn(0, list.lastIndex)
+        draggingId = list[idx].id
+        dragTopPx = idx * rowHeightPx
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
+    fun stepDrag(deltaY: Float) {
+        val activeId = draggingId ?: return
+        val list = currentOrder
+        val maxTop = ((list.size - 1).coerceAtLeast(0)) * rowHeightPx
+        val nextTop = (dragTopPx + deltaY).coerceIn(0f, maxTop)
+        dragTopPx = nextTop
+
+        var working = list
+        var idx = working.indexOfFirst { it.id == activeId }
+        var moved = false
+        while (idx >= 0) {
+            val targetIdx = when {
+                idx < working.lastIndex && nextTop > (idx + 0.56f) * rowHeightPx -> idx + 1
+                idx > 0 && nextTop < (idx - 0.56f) * rowHeightPx -> idx - 1
+                else -> idx
+            }
+            if (targetIdx == idx) break
+            val mutable = working.toMutableList()
+            val item = mutable.removeAt(idx)
+            mutable.add(targetIdx, item)
+            working = mutable
+            idx = targetIdx
+            moved = true
+        }
+        if (moved) {
+            localOrder = working
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    fun finishDrag() {
+        if (draggingId == null) return
+        val finalIds = currentOrder.map { it.id }
+        draggingId = null
+        currentOnReorder(finalIds)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(rowHeight * localOrder.size)
+            .pointerInput(rowHeightPx) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset -> startDragAtY(offset.y) },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        stepDrag(dragAmount.y)
+                    },
+                    onDragEnd = { finishDrag() },
+                    onDragCancel = { finishDrag() },
+                )
+            },
+    ) {
+        localOrder.forEach { slot ->
+            key(slot.id) {
+                val visualIndex = localOrder.indexOfFirst { it.id == slot.id }.coerceAtLeast(0)
+                val isDragging = draggingId == slot.id
+                val targetY = visualIndex * rowHeightPx
+                val animatedY by animateFloatAsState(
+                    targetValue = if (isDragging) dragTopPx else targetY,
+                    animationSpec = spring(
+                        dampingRatio = 0.82f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                    label = "navRowY",
+                )
+                val scale by animateFloatAsState(
+                    targetValue = if (isDragging) 1.025f else 1f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "navRowScale",
+                )
+                val elevation by animateDpAsState(
+                    targetValue = if (isDragging) 10.dp else 0.dp,
+                    label = "navRowElevation",
+                )
+                val actualY = if (isDragging) dragTopPx else animatedY
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isDragging) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        Color.Transparent
+                    },
+                    shadowElevation = elevation,
+                    border = if (isDragging) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(rowHeight)
+                        .zIndex(if (isDragging) 10f else 0f)
+                        .graphicsLayer {
+                            translationY = actualY
+                            scaleX = scale
+                            scaleY = scale
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(handleWidth),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DragHandle,
+                                contentDescription = "拖动排序",
+                                tint = if (isDragging) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(onClick = { onPickIcon(slot) }) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(36.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = NavIcons.icon(slot.iconKey),
+                                        contentDescription = "更换图标",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(enabled = draggingId == null) { onRename(slot) }
+                                .padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = slot.label.ifBlank { slot.id },
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "重命名",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(start = 6.dp)
+                                    .size(14.dp),
+                            )
+                        }
+                        if (slot.id == "settings") {
+                            Text(
+                                text = "固定",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 8.dp, end = 6.dp),
+                            )
+                        } else {
+                            Switch(
+                                checked = slot.visible,
+                                onCheckedChange = { onToggleVisible(slot.id, it) },
+                                enabled = slot.visible || visibleCount < MAX_NAV_SLOTS,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Stationary drag-handle rail over the left grip icons: zero coordinate feedback jitter.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .size(width = handleWidth, height = rowHeight * localOrder.size)
+                .zIndex(20f)
+                .pointerInput(rowHeightPx) {
+                    detectDragGestures(
+                        onDragStart = { offset -> startDragAtY(offset.y) },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            stepDrag(dragAmount.y)
+                        },
+                        onDragEnd = { finishDrag() },
+                        onDragCancel = { finishDrag() },
+                    )
+                },
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -939,13 +1188,25 @@ private fun CampusAccountSection(
 ) {
     val account by store.account.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    var loginTab by remember { mutableStateOf(0) } // 0 = 学号密码, 1 = 手机验证码
     var studentId by remember(account.username) { mutableStateOf(account.username) }
     var password by remember(account.password) { mutableStateOf(account.password) }
+    var casPhone by remember(account.phone) { mutableStateOf(account.phone) }
+    var casSmsCode by remember { mutableStateOf("") }
+    var casSmsCooldown by remember { mutableStateOf(0) }
+    var showReloginForm by remember { mutableStateOf(false) }
     var smsCode by remember { mutableStateOf("") }
     var mfaSessionId by remember { mutableStateOf<String?>(null) }
     var mfaPhone by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(casSmsCooldown) {
+        if (casSmsCooldown > 0) {
+            delay(1_000)
+            casSmsCooldown -= 1
+        }
+    }
 
     SectionTitle("华农统一账号")
     SettingsCard {
@@ -955,7 +1216,7 @@ private fun CampusAccountSection(
                 .padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (account.isConfigured) {
+            if (account.isConfigured && !showReloginForm) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -975,9 +1236,14 @@ private fun CampusAccountSection(
                             text = account.displayName.ifBlank { account.username },
                             style = MaterialTheme.typography.titleSmall,
                         )
+                        val authLabel = when {
+                            account.portalToken.isNotBlank() && account.casTgc.isNotBlank() -> " · 已授权"
+                            account.portalToken.isNotBlank() -> " · 已授权"
+                            account.casTgc.isNotBlank() -> " · 验证码已授权"
+                            else -> " · 待验证"
+                        }
                         Text(
-                            text = "学号 ${account.username}" +
-                                if (account.portalToken.isNotBlank()) " · 已授权" else " · 待验证",
+                            text = "学号 ${account.username}$authLabel",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -988,7 +1254,10 @@ private fun CampusAccountSection(
                             store.clear()
                             studentId = ""
                             password = ""
+                            casPhone = ""
+                            casSmsCode = ""
                             mfaSessionId = null
+                            showReloginForm = false
                             statusText = "已退出校园账号"
                             onChanged()
                         },
@@ -997,67 +1266,197 @@ private fun CampusAccountSection(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                    if (account.password.isNotBlank()) {
+                        Button(
+                            enabled = !loading,
+                            onClick = {
+                                loading = true
+                                statusText = "正在验证校园网登录..."
+                                scope.launch {
+                                    when (val res = store.loginAndVerify(account.username, account.password)) {
+                                        is CampusLoginResult.Success -> {
+                                            mfaSessionId = null
+                                            statusText = "已刷新登录态（${res.displayName}）"
+                                            onChanged()
+                                        }
+                                        is CampusLoginResult.MfaRequired -> {
+                                            mfaSessionId = res.sessionId
+                                            mfaPhone = res.phone
+                                            statusText = "需短信验证（${res.phone}）"
+                                        }
+                                        is CampusLoginResult.Error -> {
+                                            statusText = "刷新失败：${res.message}"
+                                        }
+                                    }
+                                    loading = false
+                                }
+                            },
+                        ) {
+                            Text(if (loading) "验证中..." else "刷新登录态")
+                        }
+                    } else {
+                        Button(
+                            enabled = !loading,
+                            onClick = {
+                                loginTab = 1
+                                showReloginForm = true
+                            },
+                        ) {
+                            Text("验证码续签")
+                        }
+                    }
+                    TextButton(
                         enabled = !loading,
                         onClick = {
-                            loading = true
-                            statusText = "正在验证校园网登录..."
-                            scope.launch {
-                                when (val res = store.loginAndVerify(account.username, account.password)) {
-                                    is CampusLoginResult.Success -> {
-                                        mfaSessionId = null
-                                        statusText = "已刷新登录态（${res.displayName}）"
-                                        onChanged()
-                                    }
-                                    is CampusLoginResult.MfaRequired -> {
-                                        mfaSessionId = res.sessionId
-                                        mfaPhone = res.phone
-                                        statusText = "需短信验证（${res.phone}）"
-                                    }
-                                    is CampusLoginResult.Error -> {
-                                        statusText = "刷新失败：${res.message}"
-                                    }
-                                }
-                                loading = false
-                            }
+                            loginTab = if (account.password.isNotBlank()) 1 else 0
+                            showReloginForm = true
                         },
                     ) {
-                        Text(if (loading) "验证中..." else "刷新登录态")
+                        Text(if (account.password.isNotBlank()) "验证码登录" else "密码登录")
                     }
                 }
             } else {
-                OutlinedTextField(
-                    value = studentId,
-                    onValueChange = { studentId = it },
-                    label = { Text("学号") },
-                    singleLine = true,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("统一身份认证密码") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = loginTab == 0,
+                        onClick = { loginTab = 0; statusText = null },
+                        label = { Text("学号密码") },
+                    )
+                    FilterChip(
+                        selected = loginTab == 1,
+                        onClick = { loginTab = 1; statusText = null },
+                        label = { Text("手机验证码") },
+                    )
+                    if (showReloginForm) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { showReloginForm = false }) {
+                            Text("取消")
+                        }
+                    }
+                }
+
+                if (loginTab == 0) {
+                    OutlinedTextField(
+                        value = studentId,
+                        onValueChange = { studentId = it },
+                        label = { Text("学号") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("统一身份认证密码") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !loading && studentId.isNotBlank() && password.isNotBlank(),
+                            onClick = {
+                                loading = true
+                                statusText = "正在登录..."
+                                scope.launch {
+                                    when (val res = store.loginAndVerify(studentId, password)) {
+                                        is CampusLoginResult.Success -> {
+                                            mfaSessionId = null
+                                            showReloginForm = false
+                                            statusText = "登录成功：${res.displayName}"
+                                            onChanged()
+                                        }
+                                        is CampusLoginResult.MfaRequired -> {
+                                            mfaSessionId = res.sessionId
+                                            mfaPhone = res.phone
+                                            statusText = "触发短信验证（${res.phone}）"
+                                        }
+                                        is CampusLoginResult.Error -> {
+                                            statusText = "登录失败：${res.message}"
+                                        }
+                                    }
+                                    loading = false
+                                }
+                            },
+                        ) {
+                            Text(if (loading) "登录中..." else "登录")
+                        }
+                        TextButton(
+                            enabled = !loading && studentId.isNotBlank() && password.isNotBlank(),
+                            onClick = {
+                                store.save(username = studentId, password = password)
+                                showReloginForm = false
+                                statusText = "已保存账号"
+                                onChanged()
+                            },
+                        ) {
+                            Text("仅保存")
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = casPhone,
+                        onValueChange = { casPhone = it.filter(Char::isDigit).take(11) },
+                        label = { Text("统一认证绑定手机号") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = casSmsCode,
+                            onValueChange = { casSmsCode = it.filter(Char::isDigit).take(8) },
+                            label = { Text("短信验证码") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            enabled = !loading && casPhone.length == 11 && casSmsCooldown == 0,
+                            onClick = {
+                                loading = true
+                                statusText = "正在发送验证码..."
+                                scope.launch {
+                                    val r = store.sendCasSmsCode(casPhone)
+                                    r.fold(
+                                        onSuccess = { msg ->
+                                            casSmsCooldown = 60
+                                            statusText = msg
+                                        },
+                                        onFailure = { err ->
+                                            statusText = "发送失败：${err.message}"
+                                        },
+                                    )
+                                    loading = false
+                                }
+                            },
+                        ) {
+                            Text(if (casSmsCooldown > 0) "${casSmsCooldown}s" else "获取验证码")
+                        }
+                    }
                     Button(
-                        enabled = !loading && studentId.isNotBlank() && password.isNotBlank(),
+                        enabled = !loading && casPhone.length == 11 && casSmsCode.isNotBlank(),
                         onClick = {
                             loading = true
-                            statusText = "正在登录..."
+                            statusText = "正在验证登录..."
                             scope.launch {
-                                when (val res = store.loginAndVerify(studentId, password)) {
+                                when (val res = store.loginWithCasSms(casPhone, casSmsCode)) {
                                     is CampusLoginResult.Success -> {
-                                        mfaSessionId = null
+                                        casSmsCode = ""
+                                        showReloginForm = false
                                         statusText = "登录成功：${res.displayName}"
                                         onChanged()
                                     }
                                     is CampusLoginResult.MfaRequired -> {
-                                        mfaSessionId = res.sessionId
-                                        mfaPhone = res.phone
-                                        statusText = "触发短信验证（${res.phone}）"
+                                        statusText = "请重新输入验证码"
                                     }
                                     is CampusLoginResult.Error -> {
                                         statusText = "登录失败：${res.message}"
@@ -1066,18 +1465,9 @@ private fun CampusAccountSection(
                                 loading = false
                             }
                         },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (loading) "登录中..." else "登录并共享给全部插件")
-                    }
-                    TextButton(
-                        enabled = !loading && studentId.isNotBlank() && password.isNotBlank(),
-                        onClick = {
-                            store.save(username = studentId, password = password)
-                            statusText = "已保存账号"
-                            onChanged()
-                        },
-                    ) {
-                        Text("仅保存")
+                        Text(if (loading) "验证中..." else "验证码登录")
                     }
                 }
             }

@@ -26,6 +26,8 @@ class FreeRoomPlugin : HostPlugin {
     private var host: PluginHost? = null
     private val accentIndigo = Color.parseColor("#4F46E5")
     private val accentGreen = Color.parseColor("#16A34A")
+    private val accentAmber = Color.parseColor("#D97706")
+    private val accentRed = Color.parseColor("#DC2626")
 
     private val buildings = listOf("一教", "二教", "三教A", "三教B", "三教C", "四教A", "四教B", "四教C")
     private val floors = listOf(1, 2, 3, 4, 5)
@@ -173,25 +175,51 @@ class FreeRoomPlugin : HostPlugin {
                         LinearLayout.LayoutParams(LiquidGlass.dp(context, 54), ViewGroup.LayoutParams.WRAP_CONTENT),
                     )
                     for (col in 0 until 5) {
-                        val isFree = rowArr.optInt(col, 1) == 0
+                        val state = rowArr.optInt(col, 1)
+                        val isFree = state == 0
+                        val (label, fgColor, bgColor, strokeColor) = when (state) {
+                            0 -> listOf(
+                                "空",
+                                greenFg,
+                                if (dark) Color.parseColor("#3816A34A") else Color.parseColor("#2816A34A"),
+                                greenFg,
+                            )
+                            2 -> listOf(
+                                "借",
+                                LiquidGlass.readableAccent(context, accentAmber),
+                                if (dark) Color.parseColor("#33D97706") else Color.parseColor("#22D97706"),
+                                Color.TRANSPARENT,
+                            )
+                            3 -> listOf(
+                                "考",
+                                LiquidGlass.readableAccent(context, accentRed),
+                                if (dark) Color.parseColor("#33DC2626") else Color.parseColor("#22DC2626"),
+                                Color.TRANSPARENT,
+                            )
+                            else -> listOf(
+                                "课",
+                                LiquidGlass.textMuted(context),
+                                if (dark) Color.parseColor("#33FFFFFF") else Color.parseColor("#1A0F172A"),
+                                Color.TRANSPARENT,
+                            )
+                        }
                         val cell = LiquidGlass.text(
                             context,
-                            if (isFree) "空" else "课",
-                            12f,
-                            if (isFree) greenFg else LiquidGlass.textMuted(context),
+                            label as String,
+                            12.5f,
+                            fgColor as Int,
                             bold = isFree,
                         ).apply {
                             gravity = Gravity.CENTER
                             background = GradientDrawable().apply {
                                 cornerRadius = LiquidGlass.dpF(context, 8f)
-                                if (isFree) {
-                                    setColor(if (dark) Color.parseColor("#3816A34A") else Color.parseColor("#2816A34A"))
-                                    setStroke(LiquidGlass.dp(context, 1).coerceAtLeast(1), greenFg)
-                                } else {
-                                    setColor(if (dark) Color.parseColor("#33FFFFFF") else Color.parseColor("#1A0F172A"))
+                                setColor(bgColor as Int)
+                                val sc = strokeColor as Int
+                                if (sc != Color.TRANSPARENT) {
+                                    setStroke(LiquidGlass.dp(context, 1).coerceAtLeast(1), sc)
                                 }
                             }
-                            setPadding(0, LiquidGlass.dp(context, 5), 0, LiquidGlass.dp(context, 5))
+                            setPadding(0, LiquidGlass.dp(context, 6), 0, LiquidGlass.dp(context, 6))
                         }
                         rView.addView(
                             cell,

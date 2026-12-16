@@ -64,6 +64,7 @@ sealed interface MarketDownload {
 class PluginMarketViewModel(
     private val context: Context,
     private val moduleStore: PluginModuleStore,
+    autoRefresh: Boolean = true,
 ) : ViewModel() {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -88,10 +89,17 @@ class PluginMarketViewModel(
     val downloads: StateFlow<Map<String, MarketDownload>> = _downloads.asStateFlow()
 
     private var catalogJob: Job? = null
+    private var autoUpgradeJob: Job? = null
+    private var autoUpgradeCheckedThisSession = false
     var onModulesChanged: (() -> Unit)? = null
 
     init {
-        refresh()
+        if (autoRefresh) {
+            refresh()
+        } else {
+            refreshInstalled()
+            _loading.value = false
+        }
     }
 
     fun refresh() {
@@ -200,11 +208,90 @@ class PluginMarketViewModel(
     }
 
     fun upgradeAll() {
-        val updatableIds = _plugins.value
-            .filter { it.isModule && it.id in _installed.value && hasUpdate(it) }
+        val updatableIds = findUpdatableInstalledPlugins(_plugins.value, _installedVersions.value)
             .map { it.id }
         if (updatableIds.isNotEmpty()) {
             download(updatableIds)
+        }
+    }
+
+    /**
+     * Automatically updates installed plugins that have a newer cloud version.
+     * Always triggers immediately when [currentVersionCode] advances (app version update),
+     * and once per app session while [enabled] is true.
+     */
+    fun autoUpgradeInstalledIfNeeded(
+        currentVersionCode: Long,
+        enabled: Boolean,
+        onUpgraded: (List<MarketPlugin>) -> Unit = {},
+    ) {
+        if (!enabled) return
+        val lastRecordedVersion = prefs.getLong(KEY_LAST_APP_VERSION_CODE, -1L)
+        val appJustUpdated = lastRecordedVersion in 1 until currentVersionCode
+        if (!appJustUpdated && autoUpgradeCheckedThisSession) return
+        if (autoUpgradeJob?.isActive == true) return
+        autoUpgradeCheckedThisSession = true
+
+        autoUpgradeJob = viewModelScope.launch {
+            if (appJustUpdated) {
+                AppLog.i(
+                    "Market",
+                    "检测到应用版本更新 ($lastRecordedVersion -> $currentVersionCode)，自动检查已安装插件更新",
+                )
+            }
+            val (catalog, remoteFetched) = withContext(Dispatchers.IO) { loadCatalogWithSource() }
+            if (catalog == null) return@launch
+            _plugins.value = catalog.plugins
+            refreshInstalled()
+
+            if (remoteFetched && currentVersionCode > 0L) {
+                prefs.edit().putLong(KEY_LAST_APP_VERSION_CODE, currentVersionCode).apply()
+            }
+
+            val targets = findUpdatableInstalledPlugins(catalog.plugins, _installedVersions.value)
+                .filter { plugin ->
+                    when (_downloads.value[plugin.id]) {
+                        is MarketDownload.Ready,
+                        is MarketDownload.Downloading,
+                        is MarketDownload.Queued,
+                        -> false
+
+                        else -> true
+                    }
+                }
+            if (targets.isEmpty()) return@launch
+
+            _downloads.update { current ->
+                current + targets.associate { it.id to MarketDownload.Queued }
+            }
+            val upgraded = mutableListOf<MarketPlugin>()
+            targets.chunked(MAX_PARALLEL).forEach { batch ->
+                batch.map { plugin ->
+                    async(Dispatchers.IO) {
+                        val before = moduleStore.modules.value
+                            .firstOrNull { it.manifest.id == plugin.id }
+                            ?.manifest
+                            ?.version
+                        downloadOne(plugin)
+                        val after = moduleStore.modules.value
+                            .firstOrNull { it.manifest.id == plugin.id }
+                            ?.manifest
+                            ?.version
+                        if (after != null && after != before && compareSemver(after, before ?: "") > 0) {
+                            plugin
+                        } else {
+                            null
+                        }
+                    }
+                }.awaitAll().filterNotNullTo(upgraded)
+            }
+            if (upgraded.isNotEmpty()) {
+                AppLog.i(
+                    "Market",
+                    "自动更新完成：${upgraded.joinToString { "${it.id}->v${it.version}" }}",
+                )
+                onUpgraded(upgraded)
+            }
         }
     }
 
@@ -238,7 +325,9 @@ class PluginMarketViewModel(
         }
     }
 
-    private fun loadCatalog(): MarketCatalog? {
+    private fun loadCatalog(): MarketCatalog? = loadCatalogWithSource().first
+
+    private fun loadCatalogWithSource(): Pair<MarketCatalog?, Boolean> {
         val bundled = runCatching {
             val raw = context.assets.open(ASSET_CATALOG).bufferedReader().use { it.readText() }
             json.decodeFromString<MarketCatalog>(raw).withoutDemos()
@@ -252,15 +341,15 @@ class PluginMarketViewModel(
         }
         if (remote != null && remote.plugins.isNotEmpty()) {
             prefs.edit().putString(KEY_CACHE, json.encodeToString(remote)).apply()
-            return mergeCatalogs(primary = remote, fallback = bundled)
+            return mergeCatalogs(primary = remote, fallback = bundled) to true
         }
         val cached = prefs.getString(KEY_CACHE, null)?.let { raw ->
             runCatching { json.decodeFromString<MarketCatalog>(raw).withoutDemos() }.getOrNull()
         }
         if (cached != null && cached.plugins.isNotEmpty()) {
-            return mergeCatalogs(primary = cached, fallback = bundled)
+            return mergeCatalogs(primary = cached, fallback = bundled) to false
         }
-        return bundled
+        return bundled to false
     }
 
     private fun MarketCatalog.withoutDemos(): MarketCatalog =
@@ -291,23 +380,17 @@ class PluginMarketViewModel(
         return cleanPrimary.copy(plugins = mergedById.values.toList())
     }
 
-    private fun compareSemver(a: String, b: String): Int {
-        val pa = a.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
-        val pb = b.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
-        val len = maxOf(pa.size, pb.size)
-        for (i in 0 until len) {
-            val diff = (pa.getOrElse(i) { 0 }).compareTo(pb.getOrElse(i) { 0 })
-            if (diff != 0) return diff
-        }
-        return 0
-    }
-
     private fun fetchCatalog(url: String): MarketCatalog {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val sep = if ('?' in url) '&' else '?'
+        val bustedUrl = "$url${sep}t=${System.currentTimeMillis()}"
+        val connection = URL(bustedUrl).openConnection() as HttpURLConnection
         connection.connectTimeout = 4_000
         connection.readTimeout = 6_000
         connection.requestMethod = "GET"
+        connection.useCaches = false
         connection.instanceFollowRedirects = true
+        connection.setRequestProperty("Cache-Control", "no-cache")
+        connection.setRequestProperty("Pragma", "no-cache")
         try {
             if (connection.responseCode !in 200..299) {
                 throw IOException("catalog HTTP ${connection.responseCode}")
@@ -483,13 +566,34 @@ class PluginMarketViewModel(
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
-    private companion object {
-        const val MAX_PARALLEL = 3
-        val REMOTE_CATALOGS = listOf(
+    companion object {
+        private const val MAX_PARALLEL = 3
+        private val REMOTE_CATALOGS = listOf(
             "https://gitee.com/PanSomeone/OpeningSchool/raw/main/market/catalog.json",
             "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/market/catalog.json",
         )
-        const val ASSET_CATALOG = "market_catalog.json"
-        const val KEY_CACHE = "catalog_cache"
+        private const val ASSET_CATALOG = "market_catalog.json"
+        private const val KEY_CACHE = "catalog_cache"
+        private const val KEY_LAST_APP_VERSION_CODE = "last_app_version_code"
+
+        fun compareSemver(a: String, b: String): Int {
+            val pa = a.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+            val pb = b.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+            val len = maxOf(pa.size, pb.size)
+            for (i in 0 until len) {
+                val diff = (pa.getOrElse(i) { 0 }).compareTo(pb.getOrElse(i) { 0 })
+                if (diff != 0) return diff
+            }
+            return 0
+        }
+
+        fun findUpdatableInstalledPlugins(
+            catalog: List<MarketPlugin>,
+            installedVersions: Map<String, String>,
+        ): List<MarketPlugin> = catalog.filter { plugin ->
+            if (!plugin.isModule) return@filter false
+            val installedVersion = installedVersions[plugin.id] ?: return@filter false
+            compareSemver(plugin.version, installedVersion) > 0
+        }
     }
 }

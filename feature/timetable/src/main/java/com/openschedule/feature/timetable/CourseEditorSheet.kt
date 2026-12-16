@@ -111,11 +111,15 @@ fun CourseEditorSheet(
     var customColorOpen by remember { mutableStateOf(false) }
     var selectedWeeks by remember {
         mutableStateOf(
-            initial?.weeks
-                ?.filter { it in 1..totalWeeks }
-                ?.toSet()
-                ?.takeIf { it.isNotEmpty() }
-                ?: (1..totalWeeks).toSet(),
+            if (initial == null) {
+                emptySet()
+            } else {
+                initial.weeks
+                    .filter { it in 1..totalWeeks }
+                    .toSet()
+                    .takeIf { it.isNotEmpty() }
+                    ?: (1..totalWeeks).toSet()
+            },
         )
     }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -270,10 +274,25 @@ fun CourseEditorSheet(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                FieldLabel("周次", modifier = Modifier.weight(1f))
+                FieldLabel(
+                    text = if (selectedWeeks.isEmpty()) "周次" else "周次（已选 ${selectedWeeks.size} 周）",
+                    modifier = Modifier.weight(1f),
+                )
                 TextButton(
-                    onClick = { selectedWeeks = (1..totalWeeks).toSet() },
-                ) { Text("全选") }
+                    onClick = { selectedWeeks = (1..totalWeeks).filter { it % 2 == 1 }.toSet() },
+                ) { Text("单周") }
+                TextButton(
+                    onClick = { selectedWeeks = (1..totalWeeks).filter { it % 2 == 0 }.toSet() },
+                ) { Text("双周") }
+                TextButton(
+                    onClick = {
+                        selectedWeeks = if (selectedWeeks.size == totalWeeks) {
+                            emptySet()
+                        } else {
+                            (1..totalWeeks).toSet()
+                        }
+                    },
+                ) { Text(if (selectedWeeks.size == totalWeeks) "清空" else "全选") }
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -295,8 +314,7 @@ fun CourseEditorSheet(
                         modifier = Modifier
                             .size(width = 34.dp, height = 30.dp)
                             .clickable {
-                                val next = if (selected) selectedWeeks - week else selectedWeeks + week
-                                if (next.isNotEmpty()) selectedWeeks = next
+                                selectedWeeks = if (selected) selectedWeeks - week else selectedWeeks + week
                             },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -427,7 +445,7 @@ fun CourseEditorSheet(
                     )
                     onDismiss()
                 },
-                enabled = name.isNotBlank(),
+                enabled = name.isNotBlank() && selectedWeeks.isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp),

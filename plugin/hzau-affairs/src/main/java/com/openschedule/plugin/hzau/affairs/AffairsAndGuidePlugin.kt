@@ -59,14 +59,20 @@ class AffairsAndGuidePlugin : HostPlugin {
     private fun credentials(): Pair<String, String> =
         host?.getString("campus.username", "").orEmpty() to host?.getString("campus.password", "").orEmpty()
 
+    private fun casTgc(): String = host?.getString("campus.cas_tgc", "").orEmpty()
+
+    private fun hasCasAuth(): Boolean {
+        val (u, p) = credentials()
+        return casTgc().isNotBlank() || (u.isNotBlank() && p.isNotBlank())
+    }
+
     // ---------------------------------------------------------------- 页面 1：学工请假 + 后勤入口
 
     private fun buildLeaveLogisticsScreen(context: Context): View {
         val root = LiquidGlass.pageRoot(context)
         val resultBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val roseFg = LiquidGlass.readableAccent(context, accentRose)
-        val (u0, p0) = credentials()
-        if (u0.isBlank() || p0.isBlank()) {
+        if (!hasCasAuth()) {
             root.addView(LiquidGlass.accountMissingCard(context, accentRose, host))
         }
 
@@ -82,7 +88,8 @@ class AffairsAndGuidePlugin : HostPlugin {
         btnRow.addView(
             LiquidGlass.pillButton(context, "学工服务", accentRose) {
                 val (u, p) = credentials()
-                if (u.isBlank() || p.isBlank()) {
+                val tgc = casTgc()
+                if (tgc.isBlank() && (u.isBlank() || p.isBlank())) {
                     LiquidGlass.openSettingsLogin(context, host)
                     return@pillButton
                 }
@@ -91,7 +98,7 @@ class AffairsAndGuidePlugin : HostPlugin {
                 LiquidGlass.runAsync(
                     work = {
                         val cas = HzauCasSession()
-                        cas.login(u, p)
+                        cas.loginOrRestore(u, p, tgc)
                         cas.fetchXgxtServices(kw)
                     },
                     onSuccess = { arr ->
@@ -121,7 +128,8 @@ class AffairsAndGuidePlugin : HostPlugin {
         btnRow.addView(
             LiquidGlass.pillButton(context, "审批进度", accentBlue, primary = false) {
                 val (u, p) = credentials()
-                if (u.isBlank() || p.isBlank()) {
+                val tgc = casTgc()
+                if (tgc.isBlank() && (u.isBlank() || p.isBlank())) {
                     LiquidGlass.openSettingsLogin(context, host)
                     return@pillButton
                 }
@@ -129,7 +137,7 @@ class AffairsAndGuidePlugin : HostPlugin {
                 LiquidGlass.runAsync(
                     work = {
                         val cas = HzauCasSession()
-                        cas.login(u, p)
+                        cas.loginOrRestore(u, p, tgc)
                         cas.fetchXgxtApplications()
                     },
                     onSuccess = { obj ->

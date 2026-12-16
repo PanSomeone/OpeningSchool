@@ -1,8 +1,8 @@
 {
   "id": "hzau.venues",
   "name": "智慧场馆预约",
-  "description": "内置华农智慧场馆前端 MD5 签名协议：免登录查看场馆公告横幅，支持导入 Token 查询开放运动场景与个人预约记录。",
-  "version": "2.2.0",
+  "description": "东体育馆羽毛球、乒乓球、网球与游泳实时场次余量、学生价查询与一键预约。",
+  "version": "2.3.1",
   "apiVersion": 2,
   "type": "native",
   "entry": "classes.dex",

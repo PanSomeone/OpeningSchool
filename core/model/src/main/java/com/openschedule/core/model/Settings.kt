@@ -56,6 +56,8 @@ data class AppSettings(
     val homeStyle: String = HOME_STYLE_WIDGETS,
     /** Whether the first-launch onboarding walkthrough has been finished or skipped. */
     val onboardingCompleted: Boolean = false,
+    /** Whether to automatically update installed upgradable plugins (on app update / startup). */
+    val autoUpdatePlugins: Boolean = true,
 ) {
     companion object {
         const val MIN_CELL_HEIGHT = 44

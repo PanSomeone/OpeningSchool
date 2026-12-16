@@ -55,6 +55,13 @@ class HealthCloudPlugin : HostPlugin {
     private fun credentials(): Pair<String, String> =
         host?.getString("campus.username", "").orEmpty() to host?.getString("campus.password", "").orEmpty()
 
+    private fun casTgc(): String = host?.getString("campus.cas_tgc", "").orEmpty()
+
+    private fun hasCasAuth(): Boolean {
+        val (u, p) = credentials()
+        return casTgc().isNotBlank() || (u.isNotBlank() && p.isNotBlank())
+    }
+
     private fun cachedSouthLake(): JSONObject? =
         host?.getString(KEY_CACHE_SOUTHLAKE, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
 
@@ -124,7 +131,7 @@ class HealthCloudPlugin : HostPlugin {
                     runCatching {
                         saveTables(
                             KEY_CACHE_LAKE_RUN,
-                            HzauCasSession.fetchHealthTablesSafe(u, p, "stu_sun_score"),
+                            HzauCasSession.fetchHealthTablesSafe(u, p, "stu_sun_score", casTgc = casTgc()),
                         )
                     }
                     sl
@@ -271,7 +278,8 @@ class HealthCloudPlugin : HostPlugin {
 
         fun fetchTest(force: Boolean = false) {
             val (u, p) = credentials()
-            if (u.isBlank() || p.isBlank()) {
+            val tgc = casTgc()
+            if (tgc.isBlank() && (u.isBlank() || p.isBlank())) {
                 LiquidGlass.openSettingsLogin(context, host)
                 return
             }
@@ -284,7 +292,7 @@ class HealthCloudPlugin : HostPlugin {
             render()
             LiquidGlass.runAsync(
                 work = {
-                    HzauCasSession.fetchHealthTablesSafe(u, p, "stu_ht_score", yearArg)
+                    HzauCasSession.fetchHealthTablesSafe(u, p, "stu_ht_score", yearArg, casTgc = tgc)
                 },
                 onSuccess = { tables ->
                     if (mySeq != activeSeq) return@runAsync
@@ -320,8 +328,7 @@ class HealthCloudPlugin : HostPlugin {
 
         render = {
             holder.removeAllViews()
-            val (u, p) = credentials()
-            if (u.isBlank() || p.isBlank()) {
+            if (!hasCasAuth()) {
                 holder.addView(LiquidGlass.accountMissingCard(context, accentBlue, host))
             }
 
@@ -435,7 +442,8 @@ class HealthCloudPlugin : HostPlugin {
 
         fun fetchPeAndOrder() {
             val (u, p) = credentials()
-            if (u.isBlank() || p.isBlank()) {
+            val tgc = casTgc()
+            if (tgc.isBlank() && (u.isBlank() || p.isBlank())) {
                 LiquidGlass.openSettingsLogin(context, host)
                 return
             }
@@ -443,8 +451,8 @@ class HealthCloudPlugin : HostPlugin {
             render()
             LiquidGlass.runAsync(
                 work = {
-                    saveTables(KEY_CACHE_PE_SCORES, HzauCasSession.fetchHealthTablesSafe(u, p, "stu_pe_score"))
-                    saveTables(KEY_CACHE_TEST_ORDERS, HzauCasSession.fetchHealthTablesSafe(u, p, "stu_ht_order"))
+                    saveTables(KEY_CACHE_PE_SCORES, HzauCasSession.fetchHealthTablesSafe(u, p, "stu_pe_score", casTgc = tgc))
+                    saveTables(KEY_CACHE_TEST_ORDERS, HzauCasSession.fetchHealthTablesSafe(u, p, "stu_ht_order", casTgc = tgc))
                 },
                 onSuccess = {
                     statusMsg = ""
@@ -459,8 +467,7 @@ class HealthCloudPlugin : HostPlugin {
 
         render = {
             holder.removeAllViews()
-            val (u, p) = credentials()
-            if (u.isBlank() || p.isBlank()) {
+            if (!hasCasAuth()) {
                 holder.addView(LiquidGlass.accountMissingCard(context, accentGreen, host))
             }
 

@@ -1,10 +1,10 @@
 {
-    "version":  "1.2.5",
-    "title":  "开源大学 1.2.5",
-    "notes":  "1.2.5 更新要点：\n- 精简新手引导页面文字展示\n- 健康云插件同步升级至 2.3.1（可在插件市场一键升级）\n- 修复了已知 bug",
+    "version":  "1.2.6",
+    "title":  "开源大学 1.2.6",
+    "notes":  "1.2.6 更新要点：\n- 统一认证支持手机验证码登录\n- 智慧场馆升级二维矩阵选场与原生一键预约\n- 支持将已安装插件添加到底部导航栏，设置页底部导航支持收起展开与拖动叠放排序\n- 新增自动更新已安装插件开关（默认开启）\n- 优化手动添加课程的周次选择与页面显示\n- 修复了已知 bug",
     "pageUrl":  "https://gitee.com/PanSomeone/OpeningSchool/releases",
-    "apkUrl":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/releases/OpeningSchool-1.2.5.apk",
-    "fallbackApkUrl":  "https://github.com/PanSomeone/OpeningSchool/releases/download/v1.2.5/OpeningSchool-1.2.5.apk",
-    "sha256":  "7aa10f13adebf4a7f95964c0f091f22a800626fa1f14e4858712da3f120ce84d",
-    "sizeBytes":  4373067
+    "apkUrl":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/releases/OpeningSchool-1.2.6.apk",
+    "fallbackApkUrl":  "https://github.com/PanSomeone/OpeningSchool/releases/download/v1.2.6/OpeningSchool-1.2.6.apk",
+    "sha256":  "07dffa262ca894f3e70d117d64e55756388bc53ac86ec9dd65e57526145ef2cc",
+    "sizeBytes":  4405828
 }

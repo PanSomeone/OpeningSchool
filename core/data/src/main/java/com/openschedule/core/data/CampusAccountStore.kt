@@ -9,14 +9,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
+import java.util.Base64 as JdkBase64
 import javax.crypto.Cipher
 
 data class CampusAccount(
@@ -25,9 +33,23 @@ data class CampusAccount(
     val portalToken: String = "",
     val jwxtToken: String = "",
     val displayName: String = "",
+    val casTgc: String = "",
+    val casIdToken: String = "",
+    val phone: String = "",
 ) {
-    val isConfigured: Boolean get() = username.isNotBlank() && password.isNotBlank()
+    val isConfigured: Boolean
+        get() = username.isNotBlank() && (password.isNotBlank() || casTgc.isNotBlank() || portalToken.isNotBlank())
+    val isAuthorized: Boolean
+        get() = portalToken.isNotBlank() || casTgc.isNotBlank()
+    val isSmsLoginOnly: Boolean
+        get() = casTgc.isNotBlank() && password.isBlank()
 }
+
+data class CasTicketIdentity(
+    val username: String,
+    val displayName: String,
+    val idToken: String,
+)
 
 sealed interface CampusLoginResult {
     data class Success(val displayName: String) : CampusLoginResult
@@ -62,6 +84,9 @@ class CampusAccountStore(context: Context) {
         portalToken = prefs.getString(K_PORTAL_TOKEN, "").orEmpty(),
         jwxtToken = prefs.getString(K_JWXT_TOKEN, "").orEmpty(),
         displayName = prefs.getString(K_DISPLAY_NAME, "").orEmpty(),
+        casTgc = prefs.getString(K_CAS_TGC, "").orEmpty(),
+        casIdToken = prefs.getString(K_CAS_ID_TOKEN, "").orEmpty(),
+        phone = prefs.getString(K_PHONE, "").orEmpty(),
     )
 
     fun save(
@@ -70,6 +95,9 @@ class CampusAccountStore(context: Context) {
         portalToken: String = current.portalToken,
         jwxtToken: String = current.jwxtToken,
         displayName: String = current.displayName,
+        casTgc: String = current.casTgc,
+        casIdToken: String = current.casIdToken,
+        phone: String = current.phone,
     ) {
         val next = CampusAccount(
             username = username.trim(),
@@ -77,6 +105,9 @@ class CampusAccountStore(context: Context) {
             portalToken = portalToken,
             jwxtToken = jwxtToken,
             displayName = displayName.trim(),
+            casTgc = casTgc.trim(),
+            casIdToken = casIdToken.trim(),
+            phone = phone.trim(),
         )
         prefs.edit()
             .putString(K_USERNAME, next.username)
@@ -84,11 +115,15 @@ class CampusAccountStore(context: Context) {
             .putString(K_PORTAL_TOKEN, next.portalToken)
             .putString(K_JWXT_TOKEN, next.jwxtToken)
             .putString(K_DISPLAY_NAME, next.displayName)
+            .putString(K_CAS_TGC, next.casTgc)
+            .putString(K_CAS_ID_TOKEN, next.casIdToken)
+            .putString(K_PHONE, next.phone)
             .apply()
         _account.value = next
     }
 
     fun clear() {
+        pendingCasSms = null
         prefs.edit().clear().apply()
         _account.value = CampusAccount()
     }
@@ -99,6 +134,9 @@ class CampusAccountStore(context: Context) {
         KEY_PORTAL_TOKEN -> current.portalToken
         KEY_JWXT_TOKEN -> current.jwxtToken
         KEY_DISPLAY_NAME -> current.displayName
+        KEY_CAS_TGC -> current.casTgc
+        KEY_CAS_ID_TOKEN -> current.casIdToken
+        KEY_PHONE -> current.phone
         KEY_EXAMS_JSON -> prefs.getString(K_EXAMS_JSON, "").orEmpty()
         else -> null
     }
@@ -115,9 +153,21 @@ class CampusAccountStore(context: Context) {
             KEY_PORTAL_TOKEN -> cur.copy(portalToken = value)
             KEY_JWXT_TOKEN -> cur.copy(jwxtToken = value)
             KEY_DISPLAY_NAME -> cur.copy(displayName = value.trim())
+            KEY_CAS_TGC -> cur.copy(casTgc = value.trim())
+            KEY_CAS_ID_TOKEN -> cur.copy(casIdToken = value.trim())
+            KEY_PHONE -> cur.copy(phone = value.trim())
             else -> return false
         }
-        save(next.username, next.password, next.portalToken, next.jwxtToken, next.displayName)
+        save(
+            username = next.username,
+            password = next.password,
+            portalToken = next.portalToken,
+            jwxtToken = next.jwxtToken,
+            displayName = next.displayName,
+            casTgc = next.casTgc,
+            casIdToken = next.casIdToken,
+            phone = next.phone,
+        )
         return true
     }
 
@@ -126,11 +176,236 @@ class CampusAccountStore(context: Context) {
             prefs.edit().remove(K_EXAMS_JSON).apply()
             true
         }
-        KEY_USERNAME, KEY_PASSWORD, KEY_PORTAL_TOKEN, KEY_JWXT_TOKEN, KEY_DISPLAY_NAME -> {
+        KEY_USERNAME, KEY_PASSWORD, KEY_PORTAL_TOKEN, KEY_JWXT_TOKEN, KEY_DISPLAY_NAME,
+        KEY_CAS_TGC, KEY_CAS_ID_TOKEN, KEY_PHONE -> {
             putSharedKey(key, "")
             true
         }
         else -> false
+    }
+
+    private class CasSmsSession(
+        val phone: String,
+        val cookiesByHost: MutableMap<String, MutableMap<String, String>> = linkedMapOf(),
+        var execution: String = "",
+    )
+
+    @Volatile
+    private var pendingCasSms: CasSmsSession? = null
+
+    /**
+     * 华农统一身份认证（CAS）手机验证码登录 — 步骤 1：发送动态短信验证码。
+     * 先访问 `/cas/login` 建立会话并抓取 `execution`，再调用 `/cas/passwordlessTokenSend`。
+     */
+    suspend fun sendCasSmsCode(phone: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val mobile = phone.filter(Char::isDigit)
+            if (!MOBILE_REGEX.matches(mobile)) {
+                error("请输入 11 位有效手机号")
+            }
+            val session = CasSmsSession(phone = mobile)
+            val (_, loginHtml) = casRequest(
+                method = "GET",
+                url = CAS_PORTAL_LOGIN_URL,
+                cookiesByHost = session.cookiesByHost,
+            )
+            val exec = extractCasExecution(loginHtml)
+                ?: error("未能连接统一身份认证，请检查校园网或网络连接")
+            session.execution = exec
+
+            val (_, sendBody) = casRequest(
+                method = "POST",
+                url = CAS_SEND_SMS_URL,
+                cookiesByHost = session.cookiesByHost,
+                formBody = "username=${URLEncoder.encode(mobile, "UTF-8")}",
+            )
+            val obj = runCatching { JSONObject(sendBody) }.getOrNull()
+            val dataObj = obj?.optJSONObject("data")
+            val errMsg = dataObj?.optString("error").orEmpty().trim()
+                .ifBlank { obj?.optString("error").orEmpty().trim() }
+            if (errMsg.isNotBlank()) {
+                error(errMsg)
+            }
+            val okMsg = dataObj?.optString("success").orEmpty().trim()
+                .ifBlank { "验证码已发送，请查收短信" }
+            pendingCasSms = session
+            okMsg
+        }
+    }
+
+    /**
+     * 华农统一身份认证（CAS）手机验证码登录 — 步骤 2：提交手机号与动态码（#fm2 / currentMenu=2）。
+     * 登录成功后自动从门户票据 JWT 解出真实学号、姓名与学院，并保存 CAS TGC 会话供全插件免密使用。
+     */
+    suspend fun loginWithCasSms(phone: String, smsCode: String): CampusLoginResult =
+        withContext(Dispatchers.IO) {
+            val mobile = phone.filter(Char::isDigit)
+            val code = smsCode.trim()
+            if (!MOBILE_REGEX.matches(mobile)) {
+                return@withContext CampusLoginResult.Error("请输入 11 位有效手机号")
+            }
+            if (code.isBlank()) {
+                return@withContext CampusLoginResult.Error("请输入短信验证码")
+            }
+            try {
+                val session = pendingCasSms?.takeIf { it.phone == mobile && it.execution.isNotBlank() }
+                    ?: CasSmsSession(phone = mobile).also { fresh ->
+                        val (_, html) = casRequest("GET", CAS_PORTAL_LOGIN_URL, fresh.cookiesByHost)
+                        fresh.execution = extractCasExecution(html)
+                            ?: return@withContext CampusLoginResult.Error("未能获取认证参数，请重试")
+                    }
+
+                val form = listOf(
+                    "username" to mobile,
+                    "password" to code,
+                    "currentMenu" to "2",
+                    "failN" to "-1",
+                    "execution" to session.execution,
+                    "_eventId" to "submitPasswordlessToken",
+                    "geolocation" to "",
+                    "fpVisitorId" to "",
+                ).joinToString("&") { (k, v) ->
+                    "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+                }
+
+                val (finalUrl, respHtml) = casRequest(
+                    method = "POST",
+                    url = CAS_PORTAL_LOGIN_URL,
+                    cookiesByHost = session.cookiesByHost,
+                    formBody = form,
+                )
+
+                if (finalUrl.contains("/cas/login")) {
+                    // 保留最新 execution 便于直接重输验证码
+                    extractCasExecution(respHtml)?.let { session.execution = it }
+                    pendingCasSms = session
+                    val reason = extractCasSmsError(respHtml)
+                    return@withContext CampusLoginResult.Error(reason)
+                }
+
+                val tgc = session.cookiesByHost["cas-paas.hzau.edu.cn"]?.get("TGC").orEmpty()
+                val ticketRaw = Regex("[?&]ticket=([^&#]+)").find(finalUrl)?.groupValues?.getOrNull(1).orEmpty()
+                val ticket = if (ticketRaw.isNotBlank()) {
+                    runCatching { URLDecoder.decode(ticketRaw, "UTF-8") }.getOrDefault(ticketRaw)
+                } else {
+                    ""
+                }
+                val identity = decodeCasPortalTicket(ticket)
+                val studentNo = identity?.username?.takeIf { it.isNotBlank() } ?: mobile
+                val displayName = identity?.displayName.orEmpty().ifBlank { studentNo }
+                val idToken = identity?.idToken.orEmpty()
+
+                if (tgc.isBlank() && idToken.isBlank()) {
+                    return@withContext CampusLoginResult.Error("登录成功但未获取到认证凭据，请重试")
+                }
+
+                val sameUser = current.username == studentNo
+                save(
+                    username = studentNo,
+                    password = if (sameUser) current.password else "",
+                    portalToken = if (sameUser) current.portalToken else "",
+                    jwxtToken = if (sameUser) current.jwxtToken else "",
+                    displayName = displayName,
+                    casTgc = tgc,
+                    casIdToken = idToken,
+                    phone = mobile,
+                )
+                pendingCasSms = null
+                CampusLoginResult.Success(displayName)
+            } catch (e: Exception) {
+                CampusLoginResult.Error(e.message ?: "短信验证码登录失败")
+            }
+        }
+
+    private fun extractCasExecution(html: String): String? =
+        Regex("name=[\"']execution[\"']\\s+value=[\"']([^\"']+)[\"']").find(html)?.groupValues?.getOrNull(1)
+
+    private fun extractCasSmsError(html: String): String {
+        val err2 = Regex("id=[\"']loginError2[\"'][^>]*>([\\s\\S]*?)</div>", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)
+            ?.replace(Regex("<[^>]+>"), " ")
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        if (err2.isNotBlank()) return err2
+        val jsErr = Regex("errors\\s*=\\s*\\[\\s*[\"']([^\"']+)[\"']").find(html)?.groupValues?.getOrNull(1)
+            ?.trim().orEmpty()
+        if (jsErr.isNotBlank()) return jsErr
+        return when {
+            html.contains("过期") -> "短信验证码已过期，请重新获取"
+            html.contains("验证码") || html.contains("动态码") -> "短信验证码不正确或已失效"
+            else -> "手机验证码登录失败，请确认手机号已绑定华农账号"
+        }
+    }
+
+    private fun casRequest(
+        method: String,
+        url: String,
+        cookiesByHost: MutableMap<String, MutableMap<String, String>>,
+        formBody: String? = null,
+        maxRedirects: Int = 10,
+    ): Pair<String, String> {
+        var currentUrl = url
+        var currentMethod = method
+        var currentBody = formBody
+        repeat(maxRedirects) {
+            val u = URL(currentUrl)
+            val conn = (u.openConnection() as HttpURLConnection).apply {
+                requestMethod = currentMethod
+                connectTimeout = 15_000
+                readTimeout = 15_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+                val merged = linkedMapOf<String, String>()
+                cookiesByHost.forEach { (h, map) ->
+                    if (u.host == h || u.host.endsWith(".$h")) merged.putAll(map)
+                }
+                if (merged.isNotEmpty()) {
+                    setRequestProperty("Cookie", merged.entries.joinToString("; ") { "${it.key}=${it.value}" })
+                }
+                if (currentBody != null) {
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                }
+            }
+            val status: Int
+            val location: String?
+            val bodyText: String
+            try {
+                if (currentBody != null) {
+                    conn.doOutput = true
+                    conn.outputStream.use { it.write(currentBody!!.toByteArray(StandardCharsets.UTF_8)) }
+                }
+                status = conn.responseCode
+                val setCookies = conn.headerFields["Set-Cookie"] ?: conn.headerFields["set-cookie"]
+                if (!setCookies.isNullOrEmpty()) {
+                    val jar = cookiesByHost.getOrPut(u.host) { linkedMapOf() }
+                    setCookies.forEach { raw ->
+                        val pair = raw.substringBefore(";").trim()
+                        val eq = pair.indexOf('=')
+                        if (eq > 0) {
+                            val k = pair.substring(0, eq).trim()
+                            val v = pair.substring(eq + 1).trim()
+                            if (v.isNotEmpty() && v != "\"\"") jar[k] = v
+                        }
+                    }
+                }
+                location = conn.getHeaderField("Location")
+                val stream = if (status in 200..399) conn.inputStream else conn.errorStream
+                bodyText = stream?.use {
+                    BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText()
+                }.orEmpty()
+            } finally {
+                conn.disconnect()
+            }
+            if (status in listOf(301, 302, 303, 307, 308) && !location.isNullOrBlank()) {
+                currentUrl = URL(u, location).toString()
+                currentMethod = "GET"
+                currentBody = null
+            } else {
+                return currentUrl to bodyText
+            }
+        }
+        error("统一认证重定向次数过多")
     }
 
     /** 使用学号密码直连狮山有你统一认证登录，自动获取姓名与令牌。 */
@@ -222,6 +497,11 @@ class CampusAccountStore(context: Context) {
         var token = acc.portalToken
         var jwxt = acc.jwxtToken
         if (token.isBlank()) {
+            if (acc.password.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("教务直连需要学号密码授权，请在「设置」使用学号密码登录一次"),
+                )
+            }
             when (val res = loginAndVerify(acc.username, acc.password)) {
                 is CampusLoginResult.Success -> {
                     token = current.portalToken
@@ -306,6 +586,11 @@ class CampusAccountStore(context: Context) {
         var token = acc.portalToken
         var jwxt = acc.jwxtToken
         if (token.isBlank()) {
+            if (acc.password.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("教务直连需要学号密码授权，请在「设置」使用学号密码登录一次"),
+                )
+            }
             when (val res = loginAndVerify(acc.username, acc.password)) {
                 is CampusLoginResult.Success -> {
                     token = current.portalToken
@@ -371,6 +656,11 @@ class CampusAccountStore(context: Context) {
         var token = acc.portalToken
         var jwxt = acc.jwxtToken
         if (token.isBlank()) {
+            if (acc.password.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("教务直连需要学号密码授权，请在「设置」使用学号密码登录一次"),
+                )
+            }
             when (val res = loginAndVerify(acc.username, acc.password)) {
                 is CampusLoginResult.Success -> {
                     token = current.portalToken
@@ -520,8 +810,48 @@ class CampusAccountStore(context: Context) {
             return maxOf(Timetable.DEFAULT_TOTAL_WEEKS, maxCourseWeek).coerceAtMost(30)
         }
 
+        /**
+         * 解析华农统一认证跳转到 `portal-paas.hzau.edu.cn/main.html?ticket=<JWT>` 返回的票据，
+         * 自动提取真实学号、姓名·学院与内部 `idToken`。
+         */
+        fun decodeCasPortalTicket(ticket: String): CasTicketIdentity? {
+            if (ticket.isBlank()) return null
+            val outer = decodeJwtPayload(ticket) ?: return null
+            val innerToken = outer.str("idToken")
+            val inner = if (innerToken.isNotBlank()) decodeJwtPayload(innerToken) else null
+            val userNo = inner?.str("ATTR_userNo").orEmpty()
+                .ifBlank { inner?.str("sub").orEmpty() }
+                .ifBlank { outer.str("sub") }
+            val name = inner?.str("ATTR_name").orEmpty()
+                .ifBlank { inner?.str("ATTR_userName").orEmpty() }
+            val org = inner?.str("ATTR_organizationName").orEmpty()
+            val display = listOf(name, org).filter { it.isNotBlank() }.joinToString(" · ")
+            if (userNo.isBlank() && innerToken.isBlank()) return null
+            return CasTicketIdentity(
+                username = userNo,
+                displayName = display.ifBlank { userNo },
+                idToken = innerToken.ifBlank { ticket },
+            )
+        }
+
+        private fun JsonObject.str(key: String): String =
+            this[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+
+        private fun decodeJwtPayload(jwt: String): JsonObject? {
+            val parts = jwt.split('.')
+            if (parts.size < 2) return null
+            return runCatching {
+                val bytes = JdkBase64.getUrlDecoder().decode(parts[1])
+                Json.parseToJsonElement(String(bytes, StandardCharsets.UTF_8)).jsonObject
+            }.getOrNull()
+        }
+
         private const val PREFS_NAME = "openschedule_campus_account"
         private const val LION_BASE = "https://lion.hzau.edu.cn/app/v2"
+        private const val CAS_PORTAL_LOGIN_URL =
+            "https://cas-paas.hzau.edu.cn/cas/login?service=https%3A%2F%2Fportal-paas.hzau.edu.cn%2Fmain.html"
+        private const val CAS_SEND_SMS_URL = "https://cas-paas.hzau.edu.cn/cas/passwordlessTokenSend"
+        private val MOBILE_REGEX = Regex("^1\\d{10}$")
         private const val LION_PUBLIC_KEY_B64 =
             "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC4juOc5iyP+n1xZCtEtT4lZNeZ" +
                 "9UsFMla+t/+wIEx62Kwej7fiMZq04XfeS9yJQ1yTIT+08xezGGOo06H9OeKXy4et" +
@@ -533,6 +863,9 @@ class CampusAccountStore(context: Context) {
         private const val K_PORTAL_TOKEN = "portal_token"
         private const val K_JWXT_TOKEN = "jwxt_token"
         private const val K_DISPLAY_NAME = "display_name"
+        private const val K_CAS_TGC = "cas_tgc"
+        private const val K_CAS_ID_TOKEN = "cas_id_token"
+        private const val K_PHONE = "phone"
         private const val K_EXAMS_JSON = "exams_json"
 
         const val KEY_USERNAME = "campus.username"
@@ -540,6 +873,9 @@ class CampusAccountStore(context: Context) {
         const val KEY_PORTAL_TOKEN = "campus.portal_token"
         const val KEY_JWXT_TOKEN = "campus.jwxt_token"
         const val KEY_DISPLAY_NAME = "campus.display_name"
+        const val KEY_CAS_TGC = "campus.cas_tgc"
+        const val KEY_CAS_ID_TOKEN = "campus.cas_id_token"
+        const val KEY_PHONE = "campus.phone"
         const val KEY_EXAMS_JSON = "campus.exams_json"
         const val EVENT_ACCOUNT_UPDATED = "campus.account.updated"
         const val EVENT_SYNC_EXAMS = "campus.sync_exams"

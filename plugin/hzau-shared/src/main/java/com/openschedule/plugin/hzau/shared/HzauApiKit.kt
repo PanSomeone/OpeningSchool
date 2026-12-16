@@ -265,7 +265,18 @@ object HzauLionClient {
     fun getFreeRooms(siteName: String, dateStr: String = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)): JSONArray {
         val q = "dateStr=${HzauHttp.encode(dateStr)}&siteName=${HzauHttp.encode(siteName)}"
         val resp = HzauHttp.requestJson("GET", "$BASE/freeroom?$q")
-        return checkResp(resp, "/freeroom") as? JSONArray ?: JSONArray()
+        return when (val data = checkResp(resp, "/freeroom")) {
+            is JSONArray -> data
+            is JSONObject -> {
+                val inner = data.opt("data")
+                when (inner) {
+                    is JSONArray -> inner
+                    is String -> runCatching { JSONArray(inner.trim()) }.getOrElse { JSONArray() }
+                    else -> JSONArray()
+                }
+            }
+            else -> JSONArray()
+        }
     }
 
     fun searchBooks(keyword: String, searchType: String = "wrd", page: Int = 1): JSONObject {
@@ -391,18 +402,36 @@ object HzauPublicClient {
         )
     }
 
-    fun queryVenue(token: String, path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
-        val q = HzauCrypto.buildVenueSignedQuery()
+    fun queryVenue(
+        token: String,
+        path: String,
+        method: String = "GET",
+        body: JSONObject? = null,
+        queryParams: Map<String, String> = emptyMap(),
+        apiVersion: String? = null,
+    ): JSONObject {
+        val q = buildString {
+            append(HzauCrypto.buildVenueSignedQuery())
+            queryParams.forEach { (k, v) ->
+                if (v.isNotBlank()) {
+                    append("&").append(HzauHttp.encode(k)).append("=").append(HzauHttp.encode(v))
+                }
+            }
+        }
+        val hdrs = linkedMapOf("Language-Set" to "zh_CN", "token" to token)
+        if (!apiVersion.isNullOrBlank()) {
+            hdrs["x-api-version"] = apiVersion
+        }
         return HzauHttp.requestJson(
             method = method,
             url = "https://zhcg.hzau.edu.cn/site$path?$q",
             body = if (method == "POST") (body ?: JSONObject()) else null,
-            headers = mapOf("Language-Set" to "zh_CN", "token" to token),
+            headers = hdrs,
         )
     }
 
-    /** 原生 CAS 单点免登智慧场馆：/site/cas/address -> CAS SSO -> uniToken -> /site/cas/token。 */
-    fun loginVenueWithCas(username: String, password: String): JSONObject {
+    /** 原生 CAS 单点免登智慧场馆：支持已登录 TGC 免密直通或学号密码登录，换取 /site/cas/token。 */
+    fun loginVenueWithCas(username: String, password: String, casTgc: String = ""): JSONObject {
         val q1 = HzauCrypto.buildVenueSignedQuery()
         val redirectUrl = HzauHttp.encode("https://zhcg.hzau.edu.cn/#/blank")
         val addrResp = HzauHttp.requestJson(
@@ -415,13 +444,30 @@ object HzauPublicClient {
             throw HzauApiException(addrResp.optString("msg").ifBlank { "未获取到智慧场馆 CAS 登录入口" })
         }
 
-        val cas = HzauCasSession()
-        cas.login(username, password)
-        val (finalUrl, html) = cas.request("GET", loginUrl)
         val tokenRegex = Regex("uniToken=([^&'\"\\s#]+)")
-        val rawUniToken = tokenRegex.find(finalUrl)?.groupValues?.getOrNull(1)
-            ?: tokenRegex.find(html)?.groupValues?.getOrNull(1)
-            ?: throw HzauApiException("未解析到智慧场馆 uniToken，请确认统一身份认证有效")
+        fun fetchUniToken(cas: HzauCasSession): String? {
+            val (finalUrl, html) = cas.request("GET", loginUrl)
+            return tokenRegex.find(finalUrl)?.groupValues?.getOrNull(1)
+                ?: tokenRegex.find(html)?.groupValues?.getOrNull(1)
+        }
+
+        var rawUniToken: String? = null
+        if (casTgc.isNotBlank()) {
+            val tgcCas = HzauCasSession().also { it.restoreTgc(casTgc) }
+            rawUniToken = runCatching { fetchUniToken(tgcCas) }.getOrNull()
+        }
+        if (rawUniToken.isNullOrBlank()) {
+            if (username.isBlank() || password.isBlank()) {
+                throw HzauApiException(
+                    if (casTgc.isNotBlank()) "统一认证会话已过期，请在「设置」重新验证码登录" else "请先在「设置」登录华农统一账号",
+                )
+            }
+            val pwdCas = HzauCasSession().also { it.login(username, password) }
+            rawUniToken = fetchUniToken(pwdCas)
+        }
+        if (rawUniToken.isNullOrBlank()) {
+            throw HzauApiException("未解析到智慧场馆 uniToken，请确认统一身份认证有效")
+        }
         val uniToken = java.net.URLDecoder.decode(rawUniToken, "UTF-8")
 
         val q2 = HzauCrypto.buildVenueSignedQuery()
@@ -439,8 +485,32 @@ object HzauPublicClient {
         if (code != 0) {
             throw HzauApiException(exchangeResp.optString("msg").ifBlank { "智慧场馆换取令牌失败 (code=$code)" })
         }
-        return exchangeResp.optJSONObject("data")
+        val data = exchangeResp.optJSONObject("data")
             ?: throw HzauApiException("智慧场馆返回会话为空")
+        val token = data.optString("token").trim()
+        if (token.isNotBlank()) {
+            runCatching { getVenueLoginUser(token) }.getOrNull()?.let { user ->
+                val internalId = user.optString("id").trim()
+                if (internalId.isNotBlank()) data.put("userId", internalId)
+                val nick = user.optString("nickName").ifBlank { user.optString("name") }.trim()
+                if (nick.isNotBlank()) data.put("nickName", nick)
+            }
+        }
+        return data
+    }
+
+    /** 查询智慧场馆当前登录用户信息（返回内部用户 id，如 "47185"，供 resvMember 提交预约使用）。 */
+    fun getVenueLoginUser(token: String): JSONObject {
+        val resp = queryVenue(
+            token = token,
+            path = "/system/login/getLoginUser",
+            method = "GET",
+            apiVersion = "2.0.0",
+        )
+        if (resp.optInt("code", -1) != 0) {
+            throw HzauApiException(resp.optString("message").ifBlank { resp.optString("msg").ifBlank { "获取场馆用户信息失败" } })
+        }
+        return resp.optJSONObject("data") ?: JSONObject()
     }
 
     fun getVenueScenes(token: String): JSONArray {
@@ -449,6 +519,325 @@ object HzauPublicClient {
             throw HzauApiException(resp.optString("msg").ifBlank { "加载场馆列表失败" })
         }
         return resp.optJSONArray("data") ?: JSONArray()
+    }
+
+    /** v2.0.0 智慧场馆菜单与同级场馆完整配置（含 sceneUseType 整场/按人模式、订场须知）。 */
+    fun getVenueMenuScenes(token: String): List<HzauParsers.VenueScene> {
+        val menuResp = runCatching {
+            queryVenue(token, "/api/site/menu", "GET", apiVersion = "2.0.0")
+        }.getOrNull()
+        val menuItems = mutableListOf<Triple<String, String, String>>() // groupName, uuid, name
+        val groups = menuResp?.takeIf { it.optInt("code", -1) == 0 }?.optJSONArray("data")
+        if (groups != null) {
+            for (g in 0 until groups.length()) {
+                val grp = groups.optJSONObject(g) ?: continue
+                val grpName = grp.optString("menuName").trim()
+                val children = grp.optJSONArray("childrenVo") ?: continue
+                for (c in 0 until children.length()) {
+                    val ch = children.optJSONObject(c) ?: continue
+                    val u = ch.optString("uuid").trim()
+                    val n = ch.optString("menuName").trim()
+                    if (u.isNotBlank() && n.isNotBlank()) {
+                        menuItems += Triple(grpName, u, n)
+                    }
+                }
+            }
+        }
+        if (menuItems.isEmpty()) {
+            val raw = getVenueScenes(token)
+            for (i in 0 until raw.length()) {
+                val o = raw.optJSONObject(i) ?: continue
+                val u = o.optString("uuid").trim()
+                val n = o.optString("sceneName").trim()
+                if (u.isNotBlank() && n.isNotBlank()) menuItems += Triple("体育馆", u, n)
+            }
+        }
+        if (menuItems.isEmpty()) return emptyList()
+
+        val detailByUuid = linkedMapOf<String, JSONObject>()
+        val firstUuid = menuItems.first().second
+        val sameResp = runCatching {
+            queryVenue(
+                token = token,
+                path = "/api/site/scene/sameLevel",
+                method = "GET",
+                queryParams = mapOf("uuid" to firstUuid),
+                apiVersion = "2.0.0",
+            )
+        }.getOrNull()
+        val sameArr = sameResp?.takeIf { it.optInt("code", -1) == 0 }
+            ?.optJSONObject("data")?.optJSONArray("siteSceneList")
+        if (sameArr != null) {
+            for (i in 0 until sameArr.length()) {
+                val o = sameArr.optJSONObject(i) ?: continue
+                val u = o.optString("uuid").trim()
+                if (u.isNotBlank()) detailByUuid[u] = o
+            }
+        }
+
+        return menuItems.map { (grpName, uuid, name) ->
+            val det = detailByUuid[uuid]
+            val rawIntro = det?.optString("intro").orEmpty()
+            val cleanIntro = HzauParsers.stripHtmlNotice(rawIntro)
+            val useTypeInt = det?.optInt("sceneUseType", if (name.contains("游泳")) 4 else 2)
+                ?: if (name.contains("游泳")) 4 else 2
+            HzauParsers.VenueScene(
+                uuid = uuid,
+                name = name,
+                groupName = grpName.ifBlank { "东体育馆" },
+                relatedType = det?.optString("relatedType").orEmpty().ifBlank { "DEV" },
+                sceneUseTypeInt = useTypeInt,
+                singleReserveNum = det?.optInt("singleReserveNum", 2) ?: 2,
+                introText = cleanIntro,
+            )
+        }
+    }
+
+    /** 查询场馆设备分类 UUID（v2.0.0 /api/site/devKind/list）。 */
+    fun getVenueDevKindUuid(token: String, sceneUuid: String): String {
+        val resp = runCatching {
+            queryVenue(
+                token = token,
+                path = "/api/site/devKind/list",
+                method = "GET",
+                queryParams = mapOf("uuid" to sceneUuid),
+                apiVersion = "2.0.0",
+            )
+        }.getOrNull()
+        val arr = resp?.takeIf { it.optInt("code", -1) == 0 }?.optJSONArray("data")
+        return arr?.optJSONObject(0)?.optString("uuid").orEmpty().trim()
+    }
+
+    /** v2.0.0 查询某场馆指定日期全部场地及实时场次/定价（sessionVo + userFeeDetails）。 */
+    fun getVenueSessionCourts(
+        token: String,
+        scene: HzauParsers.VenueScene,
+        reserveDate: String,
+        devKindUuid: String = "",
+    ): List<HzauParsers.VenueCourt> {
+        val resolvedDevKind = devKindUuid.ifBlank { getVenueDevKindUuid(token, scene.uuid) }
+        val body = JSONObject()
+            .put("sceneUuid", scene.uuid)
+            .put("resvKind", "CURRENT_RESERVE")
+            .put("siteType", scene.relatedType)
+            .put("reserveDate", reserveDate)
+            .put("sceneUseType", scene.useTypeParam)
+            .put("pageNum", 1)
+            .put("pageSize", 100)
+        if (resolvedDevKind.isNotBlank()) {
+            body.put("devKindUuid", resolvedDevKind)
+        }
+        val resp = queryVenue(
+            token = token,
+            path = "/api/reserve/current/page",
+            method = "POST",
+            body = body,
+            apiVersion = "2.0.0",
+        )
+        val code = resp.optInt("code", -1)
+        if (code != 0) {
+            val msg = resp.optString("message").ifBlank { resp.optString("msg") }
+            if (msg.contains("over limit", ignoreCase = true)) {
+                throw HzauApiException("请求过快，请稍等 1 秒后重试")
+            }
+            throw HzauApiException(msg.ifBlank { "加载场地时段失败（code=$code）" })
+        }
+        val arr = resp.optJSONArray("data")
+            ?: resp.optJSONObject("data")?.optJSONArray("records")
+            ?: JSONArray()
+        return HzauParsers.parseVenueCourts(arr, scene.uuid)
+    }
+
+    private fun resolveVenueStartTime(session: HzauParsers.VenueSession): String {
+        val dateIso = session.dateIso()
+        val defaultStart = "$dateIso ${session.beginTime}:00"
+        val todayIso = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        if (dateIso != todayIso) return defaultStart
+        val now = java.time.LocalTime.now()
+        val slotStart = runCatching {
+            val parts = session.beginTime.split(":")
+            java.time.LocalTime.of(parts[0].toInt(), parts[1].toInt())
+        }.getOrNull() ?: return defaultStart
+        if (!slotStart.isAfter(now)) {
+            val adjusted = now.plusSeconds(30)
+            val hhmmss = adjusted.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
+            return "$dateIso $hhmmss"
+        }
+        return defaultStart
+    }
+
+    private fun ensureVenueInternalUserId(token: String, candidateUserId: String): String {
+        val trimmed = candidateUserId.trim()
+        // 华农学号通常为 10~14 位纯数字，而智慧场馆内部 userId 较短且由 /system/login/getLoginUser 返回
+        if (trimmed.isNotBlank() && trimmed.length < 10) return trimmed
+        val fetched = runCatching { getVenueLoginUser(token).optString("id").trim() }.getOrNull().orEmpty()
+        return fetched.ifBlank { trimmed }
+    }
+
+    /** v2.0.0 提交单个场次预约（/api/reserve/addReserve）。 */
+    fun addVenueReserve(
+        token: String,
+        userId: String,
+        court: HzauParsers.VenueCourt,
+        session: HzauParsers.VenueSession,
+    ): JSONObject {
+        val resolvedUid = ensureVenueInternalUserId(token, userId)
+        val dateIso = session.dateIso()
+        val startFull = resolveVenueStartTime(session)
+        val endFull = "$dateIso ${session.endTime}:00"
+        val timeObj = JSONObject()
+            .put("startTime", startFull)
+            .put("endTime", endFull)
+        val reserveTimeArr = JSONArray().put(timeObj)
+        val sessionItem = JSONObject()
+            .put("sessionDetailUuid", session.uuid)
+            .put("reserveTime", timeObj)
+        val siteSessionArr = JSONArray().put(sessionItem)
+
+        var deployUuid = ""
+        if (court.formUuid.isNotBlank()) {
+            val brief = runCatching {
+                queryVenue(token, "/workflow/process/brief/${court.formUuid}", "GET", apiVersion = "2.0.0")
+            }.getOrNull()
+            deployUuid = brief?.optJSONObject("data")?.optString("deployUuid").orEmpty().trim()
+        }
+
+        val formParam = JSONObject().put("formId", court.formUuid)
+        if (deployUuid.isNotBlank()) formParam.put("deployUuid", deployUuid)
+
+        val members = JSONArray()
+        if (resolvedUid.isNotBlank()) members.put(resolvedUid)
+
+        val body = JSONObject()
+            .put("sceneUuid", court.sceneUuid)
+            .put("sceneUseType", session.sceneUseType)
+            .put("siteUuid", court.uuid)
+            .put("siteType", court.siteType)
+            .put("reserveTime", reserveTimeArr)
+            .put("siteSessionReserve", siteSessionArr)
+            .put("resvMember", members)
+            .put("resvKind", "CURRENT_RESERVE")
+            .put("payType", "PAY_ONLINE")
+            .put("formParam", formParam)
+            .put("captcha", "")
+
+        val resp = queryVenue(
+            token = token,
+            path = "/api/reserve/addReserve",
+            method = "POST",
+            body = body,
+            apiVersion = "2.0.0",
+        )
+        val code = resp.optInt("code", -1)
+        if (code != 0) {
+            val msg = resp.optString("message").ifBlank { resp.optString("msg") }
+            throw HzauApiException(msg.ifBlank { "提交预约失败（code=$code）" })
+        }
+        val resvIds = resp.optJSONObject("data")?.optJSONArray("resvIds")
+        if (resvIds != null && resvIds.length() > 0 && resolvedUid.isNotBlank()) {
+            runCatching {
+                queryVenue(
+                    token = token,
+                    path = "/api/reserve/orderCheck",
+                    method = "POST",
+                    body = JSONObject().put("resvUuidList", resvIds).put("userId", resolvedUid),
+                    apiVersion = "2.0.0",
+                )
+            }
+        }
+        return resp
+    }
+
+    /** v2.0.0 多场次连选提交预约（/api/reserve/addMultiReserve，与官网一致支持同场或跨场连约 2 场）。 */
+    fun addVenueMultiReserve(
+        token: String,
+        userId: String,
+        selections: List<Pair<HzauParsers.VenueCourt, HzauParsers.VenueSession>>,
+    ): JSONObject {
+        if (selections.isEmpty()) throw HzauApiException("请先选择至少一个场次")
+        val resolvedUid = ensureVenueInternalUserId(token, userId)
+        if (selections.size == 1) {
+            val (c, s) = selections.first()
+            return addVenueReserve(token, resolvedUid, c, s)
+        }
+        val firstCourt = selections.first().first
+        var deployUuid = ""
+        if (firstCourt.formUuid.isNotBlank()) {
+            val brief = runCatching {
+                queryVenue(token, "/workflow/process/brief/${firstCourt.formUuid}", "GET", apiVersion = "2.0.0")
+            }.getOrNull()
+            deployUuid = brief?.optJSONObject("data")?.optString("deployUuid").orEmpty().trim()
+        }
+
+        // 与官网 chunk-602a21f0 一致：同一场地多个时段合并到同一 siteSessionReserve 数组中
+        val groupedBySite = linkedMapOf<String, Pair<HzauParsers.VenueCourt, MutableList<HzauParsers.VenueSession>>>()
+        selections.forEach { (court, session) ->
+            val entry = groupedBySite.getOrPut(court.uuid) { court to mutableListOf() }
+            entry.second.add(session)
+        }
+        val multiArr = JSONArray()
+        groupedBySite.values.forEach { (court, sessions) ->
+            val sessionArr = JSONArray()
+            sessions.forEach { session ->
+                val dateIso = session.dateIso()
+                val timeObj = JSONObject()
+                    .put("startTime", resolveVenueStartTime(session))
+                    .put("endTime", "$dateIso ${session.endTime}:00")
+                sessionArr.put(
+                    JSONObject()
+                        .put("sessionDetailUuid", session.uuid)
+                        .put("reserveTime", timeObj),
+                )
+            }
+            val item = JSONObject()
+                .put("siteUuid", court.uuid)
+                .put("siteType", court.siteType)
+                .put("resvKind", "CURRENT_RESERVE")
+                .put("sceneUseType", sessions.first().sceneUseType)
+                .put("siteSessionReserve", sessionArr)
+            multiArr.put(item)
+        }
+
+        val formParam = JSONObject().put("formId", firstCourt.formUuid)
+        if (deployUuid.isNotBlank()) formParam.put("deployUuid", deployUuid)
+        val members = JSONArray()
+        if (resolvedUid.isNotBlank()) members.put(resolvedUid)
+
+        val body = JSONObject()
+            .put("sceneUuid", firstCourt.sceneUuid)
+            .put("multiSiteSessionReserve", multiArr)
+            .put("resvMember", members)
+            .put("payType", "PAY_ONLINE")
+            .put("formParam", formParam)
+            .put("captcha", "")
+            .put("sysNo", 100)
+
+        val resp = queryVenue(
+            token = token,
+            path = "/api/reserve/addMultiReserve",
+            method = "POST",
+            body = body,
+            apiVersion = "2.0.0",
+        )
+        val code = resp.optInt("code", -1)
+        if (code != 0) {
+            val msg = resp.optString("message").ifBlank { resp.optString("msg") }
+            throw HzauApiException(msg.ifBlank { "提交预约失败（code=$code）" })
+        }
+        val resvIds = resp.optJSONArray("data")
+            ?: resp.optJSONObject("data")?.optJSONArray("resvIds")
+        if (resvIds != null && resvIds.length() > 0 && resolvedUid.isNotBlank()) {
+            runCatching {
+                queryVenue(
+                    token = token,
+                    path = "/api/reserve/orderCheck",
+                    method = "POST",
+                    body = JSONObject().put("resvUuidList", resvIds).put("userId", resolvedUid),
+                    apiVersion = "2.0.0",
+                )
+            }
+        }
+        return resp
     }
 
     fun getVenueCurrentPage(token: String, sceneUuid: String, reserveDate: String): JSONArray {
@@ -474,6 +863,7 @@ object HzauPublicClient {
             "/api/reserve/reserveRecord",
             "POST",
             JSONObject().put("pageNum", 1).put("pageSize", 20),
+            apiVersion = "2.0.0",
         )
         val dataObj = resp.optJSONObject("data")
         return dataObj?.optJSONArray("records") ?: resp.optJSONArray("data") ?: JSONArray()
@@ -485,6 +875,7 @@ object HzauPublicClient {
             "/api/reserve/historyRecord",
             "POST",
             JSONObject().put("pageNum", 1).put("pageSize", 15),
+            apiVersion = "2.0.0",
         )
         val dataObj = resp.optJSONObject("data")
         return dataObj?.optJSONArray("records") ?: resp.optJSONArray("data") ?: JSONArray()
@@ -496,9 +887,11 @@ object HzauPublicClient {
             "/api/reserve/cancelReserve",
             "POST",
             JSONObject().put("uuid", uuid),
+            apiVersion = "2.0.0",
         )
         if (resp.optInt("code", -1) != 0) {
-            throw HzauApiException(resp.optString("msg").ifBlank { "取消预约失败" })
+            val msg = resp.optString("message").ifBlank { resp.optString("msg") }
+            throw HzauApiException(msg.ifBlank { "取消预约失败" })
         }
         return resp
     }
@@ -583,6 +976,25 @@ class HzauCasSession {
         throw HzauApiException("CAS 重定向次数过多")
     }
 
+    /** 直接注入通过手机验证码登录获取的 CAS TGC 凭据，免密访问所有校内 CAS 子系统。 */
+    fun restoreTgc(tgc: String) {
+        val clean = tgc.trim()
+        if (clean.isBlank()) throw HzauApiException("CAS 会话凭据为空")
+        cookiesByHost.getOrPut("cas-paas.hzau.edu.cn") { linkedMapOf() }["TGC"] = clean
+        loggedIn = true
+    }
+
+    /** 优先复用手机验证码登录的 CAS TGC；无 TGC 时回退至学号密码登录。 */
+    fun loginOrRestore(username: String, password: String, casTgc: String = "") {
+        if (casTgc.isNotBlank()) {
+            restoreTgc(casTgc)
+        } else if (username.isNotBlank() && password.isNotBlank()) {
+            login(username, password)
+        } else {
+            throw HzauApiException("请先在「设置」登录华农统一账号")
+        }
+    }
+
     fun login(username: String, password: String) {
         val loginUrl = "https://cas-paas.hzau.edu.cn/cas/login?service=${HzauHttp.encode("https://portal-paas.hzau.edu.cn/main.html")}"
         val (_, html) = request("GET", loginUrl)
@@ -637,43 +1049,53 @@ class HzauCasSession {
         private val casLock = Any()
         private var cachedUser: String = ""
         private var cachedPwdHash: Int = 0
+        private var cachedTgcHash: Int = 0
         private var cachedAtMs: Long = 0L
         private var cachedSession: HzauCasSession? = null
         private const val SESSION_TTL_MS = 4 * 60 * 1000L
 
         /**
          * 串行化访问华农健康云（tygl.hzau.edu.cn）：
-         * 1. 加锁避免多次点击或切页并发触发 CAS 互踢（跳回 logout）
-         * 2. 复用 4 分钟内有效 CAS 会话，减少重复登录
-         * 3. 若会话失效导致跳回登录页，自动清会话重登重试一次
+         * 1. 支持学号密码登录或手机验证码 TGC 免密直通
+         * 2. 加锁避免多次点击或切页并发触发 CAS 互踢（跳回 logout）
+         * 3. 复用 4 分钟内有效 CAS 会话；若失效则自动重登重试一次
          */
         fun fetchHealthTablesSafe(
             username: String,
             password: String,
             title: String,
             year: String = "",
+            casTgc: String = "",
         ): List<List<List<String>>> = synchronized(casLock) {
             val pwdHash = password.hashCode()
+            val tgcHash = casTgc.hashCode()
             val now = System.currentTimeMillis()
             var session = cachedSession?.takeIf {
                 it.loggedIn &&
                     cachedUser == username &&
                     cachedPwdHash == pwdHash &&
+                    cachedTgcHash == tgcHash &&
                     (now - cachedAtMs) < SESSION_TTL_MS
             }
             if (session == null) {
-                session = HzauCasSession().also { it.login(username, password) }
+                session = HzauCasSession().also { it.loginOrRestore(username, password, casTgc) }
                 cachedUser = username
                 cachedPwdHash = pwdHash
+                cachedTgcHash = tgcHash
                 cachedAtMs = System.currentTimeMillis()
                 cachedSession = session
             }
             try {
                 session.fetchHealthTables(title, year)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (password.isBlank()) {
+                    cachedSession = null
+                    throw HzauApiException("统一认证会话已过期，请在「设置」重新验证码登录")
+                }
                 val fresh = HzauCasSession().also { it.login(username, password) }
                 cachedUser = username
                 cachedPwdHash = pwdHash
+                cachedTgcHash = tgcHash
                 cachedAtMs = System.currentTimeMillis()
                 cachedSession = fresh
                 fresh.fetchHealthTables(title, year)
@@ -1065,6 +1487,255 @@ object HzauParsers {
             .put("total_ports", raw.optInt("total_ports", 0))
             .put("free_ports", raw.optInt("free_ports", 0))
             .put("devices", slimDevices)
+    }
+
+    // ---- 智慧场馆（zhcg.hzau.edu.cn v2.0.0）结构化模型与解析 ----
+
+    data class VenueScene(
+        val uuid: String,
+        val name: String,
+        val groupName: String = "东体育馆",
+        val relatedType: String = "DEV",
+        val sceneUseTypeInt: Int = 2,
+        val singleReserveNum: Int = 2,
+        val introText: String = "",
+    ) {
+        val isPerPerson: Boolean get() = (sceneUseTypeInt and 4) != 0
+        val useTypeParam: String get() = if (isPerPerson) "SPORT_PERSON" else "SPORT_GROUP"
+    }
+
+    enum class VenueSlotStatus { FREE, BOOKED, LOCKED, CLOSED }
+
+    data class VenueSession(
+        val uuid: String,
+        val sessionId: String,
+        val beginDate: Int,
+        val endDate: Int,
+        val beginTime: String,
+        val endTime: String,
+        val sceneUseType: String,
+        val allowUserNum: Int,
+        val resvUserNum: Int,
+        val priceFen: Int,
+        val status: VenueSlotStatus,
+        val statusReason: String,
+        val memo: String,
+    ) {
+        val isFree: Boolean get() = status == VenueSlotStatus.FREE
+        val remainingQuota: Int get() = (allowUserNum - resvUserNum).coerceAtLeast(0)
+
+        fun dateIso(): String {
+            val s = beginDate.toString()
+            return if (s.length == 8) "${s.substring(0, 4)}-${s.substring(4, 6)}-${s.substring(6, 8)}" else s
+        }
+
+        fun priceLabel(): String = when {
+            priceFen <= 0 -> "免费"
+            priceFen % 100 == 0 -> "¥${priceFen / 100}"
+            else -> "¥%.2f".format(priceFen / 100.0).trimEnd('0').trimEnd('.')
+        }
+    }
+
+    data class VenueCourt(
+        val uuid: String,
+        val siteName: String,
+        val siteType: String,
+        val sceneUuid: String,
+        val location: String,
+        val openState: Int,
+        val formUuid: String,
+        val sessions: List<VenueSession>,
+    ) {
+        val freeSessions: List<VenueSession> get() = sessions.filter { it.isFree }
+        val freeCount: Int get() = freeSessions.size
+    }
+
+    data class VenueReserveRecord(
+        val uuid: String,
+        val title: String,
+        val timeRange: String,
+        val statusLabel: String,
+        val priceLabel: String,
+        val canCancel: Boolean,
+        val needsPayment: Boolean,
+    )
+
+    fun stripHtmlNotice(html: String): String {
+        if (html.isBlank()) return ""
+        return html
+            .replace(Regex("</p\\s*>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<[^>]+>"), "")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+    }
+
+    fun parseVenueCourts(arr: JSONArray, fallbackSceneUuid: String): List<VenueCourt> {
+        val out = mutableListOf<VenueCourt>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val uuid = o.optString("uuid").trim()
+            val name = o.optString("siteName").trim().ifBlank { "场地 #${i + 1}" }
+            val siteType = o.optString("siteType").trim().ifBlank { "DEV" }
+            val sceneUuid = o.optString("sceneUuid").trim().ifBlank { fallbackSceneUuid }
+            val openState = o.optInt("openState", 1)
+            val locObj = o.optJSONObject("siteLocation")
+            val loc = listOf(
+                locObj?.optString("buildingName").orEmpty().trim(),
+                locObj?.optString("floorName").orEmpty().trim(),
+            ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+            val formUuid = o.optJSONObject("formRuleVo")?.optString("formUuid").orEmpty().trim()
+                .ifBlank { o.optString("formUuid").trim() }
+
+            val sessArr = o.optJSONArray("sessionVo") ?: JSONArray()
+            val sessions = mutableListOf<VenueSession>()
+            for (j in 0 until sessArr.length()) {
+                val s = sessArr.optJSONObject(j) ?: continue
+                val rs = s.optJSONObject("reserveStatus")
+                val rsFlag = rs?.optString("reserveStatus").orEmpty().trim()
+                val rsCode = rs?.optInt("code", 0) ?: 0
+                val rsReason = rs?.optString("reserveStatusReason").orEmpty().trim()
+                val memo = s.optString("memo").trim()
+                val status = when {
+                    rsFlag.equals("Y", ignoreCase = true) -> VenueSlotStatus.FREE
+                    rsCode == 401000141 -> VenueSlotStatus.LOCKED
+                    rsCode == 401000136 -> VenueSlotStatus.BOOKED
+                    else -> VenueSlotStatus.CLOSED
+                }
+                val feeObj = s.optJSONObject("userFeeDetails")
+                val priceFen = feeObj?.optInt("chargingUnitPrice", 0)
+                    ?: s.optJSONArray("ruleFeeDetailList")?.optJSONObject(0)?.optInt("chargingUnitPrice", 0)
+                    ?: 0
+                sessions += VenueSession(
+                    uuid = s.optString("uuid").trim(),
+                    sessionId = s.optString("sessionId").trim(),
+                    beginDate = s.optInt("beginDate", 0),
+                    endDate = s.optInt("endDate", 0),
+                    beginTime = s.optString("beginTime").trim(),
+                    endTime = s.optString("endTime").trim(),
+                    sceneUseType = s.optString("sceneUseType").trim().ifBlank { "SPORT_GROUP" },
+                    allowUserNum = s.optInt("allowUserNum", 1),
+                    resvUserNum = s.optInt("resvUserNum", 0),
+                    priceFen = priceFen,
+                    status = status,
+                    statusReason = rsReason.ifBlank { memo },
+                    memo = memo,
+                )
+            }
+            out += VenueCourt(
+                uuid = uuid,
+                siteName = name,
+                siteType = siteType,
+                sceneUuid = sceneUuid,
+                location = loc,
+                openState = openState,
+                formUuid = formUuid,
+                sessions = sessions,
+            )
+        }
+        return out
+    }
+
+    fun parseVenueRecords(arr: JSONArray, isHistory: Boolean): List<VenueReserveRecord> {
+        val out = mutableListOf<VenueReserveRecord>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val uuid = o.optString("uuid").trim()
+            val sceneName = o.optString("sceneName").trim()
+            val siteVo = o.optJSONArray("siteVoList")?.optJSONObject(0)
+            val siteName = o.optString("siteName").trim()
+                .ifBlank { siteVo?.optString("siteName").orEmpty().trim() }
+                .ifBlank { sceneName }
+                .ifBlank { "场馆预约" }
+            val title = if (sceneName.isNotBlank() && !siteName.contains(sceneName)) {
+                "$sceneName · $siteName"
+            } else {
+                siteName
+            }
+
+            // 兼容 resvTime 为数组/对象或平铺字段
+            val timeRange = buildString {
+                val rtArr = o.optJSONArray("resvTime")
+                val rtObj = o.optJSONObject("resvTime")
+                when {
+                    rtArr != null && rtArr.length() > 0 -> {
+                        val first = rtArr.optJSONObject(0)
+                        val st = first?.optString("startTime").orEmpty().trim()
+                        val et = first?.optString("endTime").orEmpty().trim()
+                        append(formatVenueTimePair(st, et))
+                    }
+                    rtObj != null -> {
+                        append(formatVenueTimePair(rtObj.optString("startTime"), rtObj.optString("endTime")))
+                    }
+                    else -> {
+                        val begin = o.optString("resvBeginTime").trim()
+                        val end = o.optString("resvEndTime").trim()
+                        if (begin.isNotBlank()) {
+                            append(formatVenueTimePair(begin, end))
+                        } else {
+                            append(
+                                listOf(
+                                    o.optString("reserveDate").trim(),
+                                    o.optString("reserveTime").trim().ifBlank { o.optString("timePeriod").trim() },
+                                ).filter { it.isNotBlank() }.joinToString(" "),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val rawStatus = o.optString("statusName").trim()
+                .ifBlank { o.optString("resvRecStatusName").trim() }
+                .ifBlank {
+                    when (o.optString("resvRecStatus").trim()) {
+                        "RESV_UNEFFECT" -> "待使用"
+                        "RESV_EFFECT" -> "使用中"
+                        "RESV_FINISH" -> "已完成"
+                        "RESV_CANCEL" -> "已取消"
+                        else -> if (isHistory) "已完成" else "进行中"
+                    }
+                }
+            val payStatus = o.optString("payStatus").trim()
+            val needsPay = payStatus.equals("UNPAID", ignoreCase = true) ||
+                rawStatus.contains("待支付") ||
+                rawStatus.contains("未支付")
+            val fen = o.optInt("resvMoney", o.optInt("orderMoney", o.optInt("payMoney", 0)))
+            val priceLabel = when {
+                fen <= 0 -> ""
+                fen % 100 == 0 -> "¥${fen / 100}"
+                else -> "¥%.2f".format(fen / 100.0).trimEnd('0').trimEnd('.')
+            }
+            val canCancel = !isHistory && uuid.isNotBlank() &&
+                !rawStatus.contains("取消") && !rawStatus.contains("完成")
+
+            out += VenueReserveRecord(
+                uuid = uuid,
+                title = title,
+                timeRange = timeRange,
+                statusLabel = rawStatus,
+                priceLabel = priceLabel,
+                canCancel = canCancel,
+                needsPayment = needsPay,
+            )
+        }
+        return out
+    }
+
+    private fun formatVenueTimePair(start: String, end: String): String {
+        val s = start.trim().removeSuffix(":00")
+        val e = end.trim().removeSuffix(":00")
+        if (s.isBlank()) return e
+        if (e.isBlank()) return s
+        val sDate = s.substringBefore(" ")
+        val eDate = e.substringBefore(" ")
+        val eTime = e.substringAfter(" ", e)
+        return if (sDate == eDate && s.contains(" ")) "$s - $eTime" else "$s ~ $e"
     }
 }
 
