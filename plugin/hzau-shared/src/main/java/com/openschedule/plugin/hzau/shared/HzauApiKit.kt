@@ -900,12 +900,13 @@ object HzauPublicClient {
             token,
             "/api/reserve/cancelReserve",
             "POST",
-            JSONObject().put("uuid", uuid),
+            JSONObject().put("resvUuid", uuid),
             apiVersion = "2.0.0",
         )
         if (resp.optInt("code", -1) != 0) {
+            val errCode = resp.optInt("errorCode", -1)
             val msg = resp.optString("message").ifBlank { resp.optString("msg") }
-            throw HzauApiException(msg.ifBlank { "取消预约失败" })
+            throw HzauApiException(msg.ifBlank { "取消预约失败" }, errCode)
         }
         return resp
     }
@@ -1595,7 +1596,7 @@ object HzauParsers {
         val out = mutableListOf<VenueCourt>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val uuid = o.optString("uuid").trim()
+            val uuid = o.optString("resvUuid").trim().ifBlank { o.optString("uuid").trim() }
             val name = o.optString("siteName").trim().ifBlank { "场地 #${i + 1}" }
             val siteType = o.optString("siteType").trim().ifBlank { "DEV" }
             val sceneUuid = o.optString("sceneUuid").trim().ifBlank { fallbackSceneUuid }
@@ -1661,7 +1662,7 @@ object HzauParsers {
         val out = mutableListOf<VenueReserveRecord>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val uuid = o.optString("uuid").trim()
+            val uuid = o.optString("resvUuid").trim().ifBlank { o.optString("uuid").trim() }
             val sceneName = o.optString("sceneName").trim()
             val siteVo = o.optJSONArray("siteVoList")?.optJSONObject(0)
             val siteName = o.optString("siteName").trim()
@@ -1705,19 +1706,23 @@ object HzauParsers {
                 }
             }
 
+            val extStatus = o.optInt("resvExtendStatus", 0)
+            val statusCode = o.optString("resvStatus").trim().ifBlank { o.optString("resvRecStatus").trim() }
             val rawStatus = o.optString("statusName").trim()
                 .ifBlank { o.optString("resvRecStatusName").trim() }
                 .ifBlank {
-                    when (o.optString("resvRecStatus").trim()) {
-                        "RESV_UNEFFECT" -> "待使用"
-                        "RESV_EFFECT" -> "使用中"
-                        "RESV_FINISH" -> "已完成"
-                        "RESV_CANCEL" -> "已取消"
+                    when {
+                        !isHistory && extStatus == 1 -> "待支付"
+                        statusCode == "RESV_UNEFFECT" -> "待使用"
+                        statusCode == "RESV_EFFECT" -> "使用中"
+                        statusCode == "RESV_FINISH" -> "已完成"
+                        statusCode == "RESV_CANCEL" -> "已取消"
                         else -> if (isHistory) "已完成" else "进行中"
                     }
                 }
             val payStatus = o.optString("payStatus").trim()
-            val needsPay = payStatus.equals("UNPAID", ignoreCase = true) ||
+            val needsPay = (!isHistory && extStatus == 1) ||
+                payStatus.equals("UNPAID", ignoreCase = true) ||
                 rawStatus.contains("待支付") ||
                 rawStatus.contains("未支付")
             val fen = o.optInt("resvMoney", o.optInt("orderMoney", o.optInt("payMoney", 0)))

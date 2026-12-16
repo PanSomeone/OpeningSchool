@@ -9,7 +9,7 @@
                         "version":  "1.3.0",
                         "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.calendar-1.3.0.osplugin",
                         "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.calendar-1.3.0.osplugin",
-                        "sha256":  "ad971f3336c2edb3485f757529dbe4bfddc952ee58df8548075afce422ffed1f",
+                        "sha256":  "dcbe17d85227282ef5e7f32d9784f302ee1170bd739496c4b8e2e71d4bcc52ff",
                         "sizeBytes":  37551,
                         "iconKey":  "date",
                         "type":  "module"
@@ -22,7 +22,7 @@
                         "version":  "2.3.1",
                         "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.health-2.3.1.osplugin",
                         "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.health-2.3.1.osplugin",
-                        "sha256":  "9c0c3ab97865d542451aad82a73c6c92b4c1befdfc01899718092009120caa21",
+                        "sha256":  "55e401f2e981323530b5ee3841c44158e8230fedae27e4ad28798e9a499a9519",
                         "sizeBytes":  93451,
                         "iconKey":  "heart",
                         "type":  "module"
@@ -35,7 +35,7 @@
                         "version":  "2.2.0",
                         "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.utilities-2.2.0.osplugin",
                         "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.utilities-2.2.0.osplugin",
-                        "sha256":  "6ede9238e1e4e8707888707dc0d40511b2fbcb1083b6b2776652df3f241144f1",
+                        "sha256":  "a336209333a4475d0529fa3500da640c5b0636ec1f20696337ffd401451c3a8b",
                         "sizeBytes":  94162,
                         "iconKey":  "bolt",
                         "type":  "module"
@@ -48,7 +48,7 @@
                         "version":  "2.3.1",
                         "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.mobility-2.3.1.osplugin",
                         "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.mobility-2.3.1.osplugin",
-                        "sha256":  "71412251f28af6e18e1edc7c77cde269816f55e5da3bc6bb93fd8219a22ab676",
+                        "sha256":  "4846e0d3639e387088a486e68751b14cdc9d249a396948d9982a9405dbd50691",
                         "sizeBytes":  127422,
                         "iconKey":  "explore",
                         "type":  "module"
@@ -61,7 +61,7 @@
                         "version":  "2.2.1",
                         "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.freeroom-2.2.1.osplugin",
                         "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.freeroom-2.2.1.osplugin",
-                        "sha256":  "dab4d31f15698e2a89cd0f560097ef81a090fedfc4c72ce5b8e2173333d1ad9c",
+                        "sha256":  "bd04c5a32b7e689f9d5b3236b3dd5ab5cb938378ddeda10d8af7f81aad4bebd5",
                         "sizeBytes":  91062,
                         "iconKey":  "grid",
                         "type":  "module"
@@ -74,7 +74,7 @@
                         "version":  "2.2.0",
                         "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.library-2.2.0.osplugin",
                         "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.library-2.2.0.osplugin",
-                        "sha256":  "675283fd9b43379177ff6bf541f43dc4d399c3814d0cf3581e13318111a93d60",
+                        "sha256":  "a0b2dea816b779bf3ed8c4bb4d9c34d5ac1e9a09cbec4c007e8d7f7f00e95573",
                         "sizeBytes":  68071,
                         "iconKey":  "book",
                         "type":  "module"
@@ -87,7 +87,7 @@
                         "version":  "2.3.0",
                         "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.exams-2.3.0.osplugin",
                         "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.exams-2.3.0.osplugin",
-                        "sha256":  "b15b8efcbc83853b95e578b5604807d9805cfce4f945f13824d49387805deaa1",
+                        "sha256":  "eaa90b7b069a5edbea62e819a15d99abf6a8095d910a0f718d8e15fc54f27480",
                         "sizeBytes":  71876,
                         "iconKey":  "school",
                         "type":  "module"
@@ -97,11 +97,11 @@
                         "name":  "智慧场馆预约",
                         "description":  "东体育馆羽毛球、乒乓球、网球与游泳实时场次余量、学生价查询与一键预约。",
                         "category":  "校园运动",
-                        "version":  "2.3.2",
-                        "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.venues-2.3.2.osplugin",
-                        "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.venues-2.3.2.osplugin",
-                        "sha256":  "3b4b349171816afe29b223a28329b7c5ea6b4eb47fc0b43e8678016152527180",
-                        "sizeBytes":  116837,
+                        "version":  "2.3.3",
+                        "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.venues-2.3.3.osplugin",
+                        "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.venues-2.3.3.osplugin",
+                        "sha256":  "3c606c0c021132c6171418192cbc05de8ff2c04e36556c6b49bf268de74d0f97",
+                        "sizeBytes":  117015,
                         "iconKey":  "star",
                         "type":  "module"
                     },
@@ -113,7 +113,7 @@
                         "version":  "2.2.0",
                         "url":  "https://gitee.com/PanSomeone/OpeningSchool/raw/main/plugins/hzau.affairs-2.2.0.osplugin",
                         "fallbackUrl":  "https://raw.githubusercontent.com/PanSomeone/OpeningSchool/main/plugins/hzau.affairs-2.2.0.osplugin",
-                        "sha256":  "93514cb8073bcb4632d87001d31e58c9485db416d5bdd0854dc1e2f0769ee88b",
+                        "sha256":  "90f43bdb9a4065af7e27cdc2a3799838ff1f7ae0dc4803a2dec3b09723603bcb",
                         "sizeBytes":  91382,
                         "iconKey":  "list",
                         "type":  "module"
