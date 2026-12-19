@@ -20,6 +20,7 @@ import com.openschedule.core.data.TimetableStore
 import com.openschedule.core.model.Course
 import com.openschedule.core.model.CourseSlot
 import com.openschedule.core.model.Timetable
+import com.openschedule.core.model.TimetableOverlapLayout
 import com.openschedule.core.model.WeekMath
 import com.openschedule.core.model.normalizedColor
 import org.json.JSONArray
@@ -840,71 +841,93 @@ object WidgetUpdater {
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
+        val baseTitleSize = if (days.size == 7) 19f else 22f
+        val baseLocSize = if (days.size == 7) 16f else 18f
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = if (days.size == 7) 19f else 22f
+            textSize = baseTitleSize
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.LEFT
         }
         val locPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = if (days.size == 7) 16f else 18f
+            textSize = baseLocSize
             textAlign = Paint.Align.LEFT
         }
 
-        weekCourses.forEach { course ->
-            val isExam = course.name.startsWith("【考试】") || course.name.startsWith("[考试]")
-            val cIdx = normalizedColor(if (isExam) 13 else course.color)
-            val fillColor = if (isExam) 0xFFFFD6DC.toInt() else (course.customColor?.toInt() ?: WidgetDataHelper.COURSE_CARD_FILLS[cIdx])
-            val textColor = if (isExam) 0xFF881326.toInt() else WidgetDataHelper.COURSE_CARD_TEXTS[cIdx]
-            val barColor = if (isExam) COLOR_EXAM_RED else WidgetDataHelper.COURSE_ACCENT_BARS[cIdx]
+        days.forEachIndexed { colIdx, isoDay ->
+            val dayPairs = weekCourses.flatMap { course ->
+                course.effectiveSlots
+                    .filter { it.day == isoDay && it.occursIn(week, course.weeks) }
+                    .map { slot -> course to slot }
+            }
+            val placements = TimetableOverlapLayout.layout(
+                items = dayPairs,
+                periodCount = periodCount,
+                startPeriodOf = { it.second.startPeriod },
+                endPeriodOf = { it.second.endPeriod },
+            )
+            placements.forEach { placement ->
+                val (course, _) = placement.item
+                val isExam = course.name.startsWith("【考试】") || course.name.startsWith("[考试]")
+                val cIdx = normalizedColor(if (isExam) 13 else course.color)
+                val fillColor = if (isExam) 0xFFFFD6DC.toInt() else (course.customColor?.toInt() ?: WidgetDataHelper.COURSE_CARD_FILLS[cIdx])
+                val textColor = if (isExam) 0xFF881326.toInt() else WidgetDataHelper.COURSE_CARD_TEXTS[cIdx]
+                val barColor = if (isExam) COLOR_EXAM_RED else WidgetDataHelper.COURSE_ACCENT_BARS[cIdx]
 
-            course.effectiveSlots
-                .filter { it.occursIn(week, course.weeks) }
-                .forEach { slot ->
-                    val colIdx = days.indexOf(slot.day)
-                    if (colIdx < 0) return@forEach
-                    val sP = slot.startPeriod.coerceIn(1, periodCount)
-                    val eP = slot.endPeriod.coerceIn(sP, periodCount)
-                    val rect = RectF(
-                        leftW + colIdx * colW + 4f,
-                        headerH + (sP - 1) * rowH + 3f,
-                        leftW + (colIdx + 1) * colW - 4f,
-                        headerH + eP * rowH - 3f,
-                    )
-                    cardFillPaint.color = fillColor
-                    canvas.drawRoundRect(rect, 14f, 14f, cardFillPaint)
-                    if (isExam) {
-                        cardBorderPaint.color = COLOR_EXAM_RED
-                        canvas.drawRoundRect(rect, 14f, 14f, cardBorderPaint)
-                    } else {
-                        // 左侧色条强调（拾光风格）
-                        cardFillPaint.color = barColor
-                        val barRect = RectF(rect.left + 4f, rect.top + 8f, rect.left + 9f, rect.bottom - 8f)
-                        canvas.drawRoundRect(barRect, 3f, 3f, cardFillPaint)
-                    }
+                val sP = placement.startPeriod
+                val eP = placement.endPeriod
+                val subColW = colW / placement.columnCount.toFloat()
+                val leftInset = if (placement.columnIndex == 0) 4f else 1.5f
+                val rightInset = if (placement.columnIndex + placement.columnSpan == placement.columnCount) 4f else 1.5f
+                val rect = RectF(
+                    leftW + colIdx * colW + placement.columnIndex * subColW + leftInset,
+                    headerH + (sP - 1) * rowH + 3f,
+                    leftW + colIdx * colW + (placement.columnIndex + placement.columnSpan) * subColW - rightInset,
+                    headerH + eP * rowH - 3f,
+                )
+                val isSplit = placement.columnCount > 1 && placement.columnSpan < placement.columnCount
+                val radius = if (isSplit) 10f else 14f
+                cardFillPaint.color = fillColor
+                canvas.drawRoundRect(rect, radius, radius, cardFillPaint)
+                if (isExam) {
+                    cardBorderPaint.color = COLOR_EXAM_RED
+                    canvas.drawRoundRect(rect, radius, radius, cardBorderPaint)
+                } else if (!isSplit) {
+                    // 左侧色条强调（拾光风格）
+                    cardFillPaint.color = barColor
+                    val barRect = RectF(rect.left + 4f, rect.top + 8f, rect.left + 9f, rect.bottom - 8f)
+                    canvas.drawRoundRect(barRect, 3f, 3f, cardFillPaint)
+                }
 
-                    val textLeft = rect.left + 14f
-                    val availW = (rect.width() - 20f).coerceAtLeast(24f)
-                    titlePaint.color = textColor
-                    locPaint.color = (textColor and 0x00FFFFFF) or 0xCC000000.toInt()
+                val fontScale = when {
+                    placement.columnCount >= 3 && placement.columnSpan == 1 -> 0.72f
+                    isSplit -> 0.84f
+                    else -> 1f
+                }
+                titlePaint.textSize = baseTitleSize * fontScale
+                locPaint.textSize = baseLocSize * fontScale
+                val textLeft = rect.left + if (isSplit) 6f else 14f
+                val availW = (rect.width() - if (isSplit) 10f else 20f).coerceAtLeast(18f)
+                titlePaint.color = textColor
+                locPaint.color = (textColor and 0x00FFFFFF) or 0xCC000000.toInt()
 
-                    val lines = wrapText(course.name, titlePaint, availW, maxLines = if (eP - sP >= 1) 3 else 2)
-                    var ty = rect.top + 24f
-                    val lineStep = titlePaint.textSize + 4f
-                    for (line in lines) {
-                        if (ty > rect.bottom - 8f) break
-                        canvas.drawText(line, textLeft, ty, titlePaint)
-                        ty += lineStep
-                    }
-                    val loc = course.location.trim().replaceFirst(Regex("^本部[\\s·-]+"), "")
-                    if (loc.isNotBlank() && ty + 4f < rect.bottom - 6f) {
-                        val locLines = wrapText("@$loc", locPaint, availW, maxLines = 2)
-                        for (ll in locLines) {
-                            if (ty > rect.bottom - 6f) break
-                            canvas.drawText(ll, textLeft, ty, locPaint)
-                            ty += locPaint.textSize + 3f
-                        }
+                val lines = wrapText(course.name, titlePaint, availW, maxLines = if (eP - sP >= 1) 3 else 2)
+                var ty = rect.top + titlePaint.textSize + 4f
+                val lineStep = titlePaint.textSize + 3.5f
+                for (line in lines) {
+                    if (ty > rect.bottom - 6f) break
+                    canvas.drawText(line, textLeft, ty, titlePaint)
+                    ty += lineStep
+                }
+                val loc = course.location.trim().replaceFirst(Regex("^本部[\\s·-]+"), "")
+                if (loc.isNotBlank() && ty + 3f < rect.bottom - 5f) {
+                    val locLines = wrapText("@$loc", locPaint, availW, maxLines = 2)
+                    for (ll in locLines) {
+                        if (ty > rect.bottom - 5f) break
+                        canvas.drawText(ll, textLeft, ty, locPaint)
+                        ty += locPaint.textSize + 2.5f
                     }
                 }
+            }
         }
         return bmp
     }

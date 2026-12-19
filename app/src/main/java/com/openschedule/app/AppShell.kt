@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +86,7 @@ import com.openschedule.core.model.MAX_NAV_SLOTS
 import com.openschedule.core.model.NavSlot
 import com.openschedule.core.model.Period
 import com.openschedule.core.model.Timetable
+import com.openschedule.core.model.TimetableExamDedup
 import com.openschedule.core.plugin.PluginDestination
 import org.json.JSONObject
 import java.time.LocalDate
@@ -213,50 +215,96 @@ fun AppShell(graph: AppGraph) {
     var openModuleId by rememberSaveable { mutableStateOf<String?>(null) }
     var openNativeId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Host event bridge: plugins can subscribe to timetable changes and push events to host.
-    LaunchedEffect(Unit) {
-        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_ADD_COURSE) { payloadJson ->
-            val result = addCourseFromPlugin(payloadJson, graph.timetableStore)
-            Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
-            WidgetUpdater.refreshAll(context)
-        }
-        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_MERGE_CALENDAR) { payloadJson ->
-            val result = mergeCalendarIntoTimetable(payloadJson, graph.timetableStore)
-            Toast.makeText(context, result, Toast.LENGTH_LONG).show()
-            WidgetUpdater.refreshAll(context)
-        }
-        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_OPEN_SETTINGS) {
-            openNativeId = null
-            openModuleId = null
-            pluginSettingsId = null
-            wallpaperOpen = false
-            selectedId = "settings"
-        }
-        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_SYNC_EXAMS) {
-            kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
-                val res = graph.campusAccountStore.fetchExamsFromLion()
-                res.fold(
-                    onSuccess = { arrJson ->
-                        val count = runCatching { org.json.JSONArray(arrJson).length() }.getOrDefault(0)
-                        graph.nativePlugins.emitHostEvent(CampusAccountStore.EVENT_EXAMS_UPDATED)
-                        WidgetUpdater.refreshAll(context)
-                        Toast.makeText(
-                            context,
-                            if (count > 0) "已同步 $count 门个人考试到校历" else "暂无待考科目，已同步个人考试数据",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    },
-                    onFailure = { err ->
-                        Toast.makeText(context, err.message ?: "同步个人考试失败", Toast.LENGTH_LONG).show()
-                    },
-                )
+    // Host event bridge: register cleanly per composition lifecycle so Activity recreation never duplicates handlers.
+    DisposableEffect(graph.nativePlugins, context) {
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val pendingAddOutcomes = mutableListOf<AddCourseOutcome>()
+        var activeToast: Toast? = null
+        val flushAddToast = Runnable {
+            val batch = pendingAddOutcomes.toList()
+            pendingAddOutcomes.clear()
+            if (batch.isEmpty()) return@Runnable
+            val message = if (batch.size == 1) {
+                batch.first().message
+            } else {
+                val added = batch.count { it.action == TimetableExamDedup.Action.ADDED }
+                val updated = batch.count { it.action == TimetableExamDedup.Action.UPDATED }
+                val skipped = batch.count { it.action == TimetableExamDedup.Action.DUPLICATE }
+                buildList {
+                    if (added > 0) add("已加入 $added 项")
+                    if (updated > 0) add("已更新 $updated 项")
+                    if (skipped > 0) add("${skipped} 项已在课表中未重复添加")
+                }.joinToString("，").ifBlank { batch.last().message }
             }
+            activeToast?.cancel()
+            activeToast = Toast.makeText(context, message, Toast.LENGTH_SHORT).also { it.show() }
         }
-        graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_REMOVE_CALENDAR) { payloadJson ->
-            val result = removeCalendarFromTimetable(payloadJson, graph.timetableStore)
-            Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
-            WidgetUpdater.refreshAll(context)
+
+        val disposers = listOf(
+            graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_ADD_COURSE) { payloadJson ->
+                val outcome = addCourseFromPlugin(payloadJson, graph.timetableStore)
+                pendingAddOutcomes += outcome
+                mainHandler.removeCallbacks(flushAddToast)
+                mainHandler.postDelayed(flushAddToast, 90L)
+                if (outcome.action == TimetableExamDedup.Action.ADDED ||
+                    outcome.action == TimetableExamDedup.Action.UPDATED
+                ) {
+                    WidgetUpdater.refreshAll(context)
+                }
+            },
+            graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_MERGE_CALENDAR) { payloadJson ->
+                val result = mergeCalendarIntoTimetable(payloadJson, graph.timetableStore)
+                activeToast?.cancel()
+                activeToast = Toast.makeText(context, result, Toast.LENGTH_LONG).also { it.show() }
+                WidgetUpdater.refreshAll(context)
+            },
+            graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_OPEN_SETTINGS) {
+                openNativeId = null
+                openModuleId = null
+                pluginSettingsId = null
+                wallpaperOpen = false
+                selectedId = "settings"
+            },
+            graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_SYNC_EXAMS) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
+                    val res = graph.campusAccountStore.fetchExamsFromLion()
+                    res.fold(
+                        onSuccess = { arrJson ->
+                            val count = runCatching { org.json.JSONArray(arrJson).length() }.getOrDefault(0)
+                            graph.nativePlugins.emitHostEvent(CampusAccountStore.EVENT_EXAMS_UPDATED)
+                            WidgetUpdater.refreshAll(context)
+                            activeToast?.cancel()
+                            activeToast = Toast.makeText(
+                                context,
+                                if (count > 0) "已同步 $count 门个人考试到校历" else "暂无待考科目，已同步个人考试数据",
+                                Toast.LENGTH_SHORT,
+                            ).also { it.show() }
+                        },
+                        onFailure = { err ->
+                            activeToast?.cancel()
+                            activeToast = Toast.makeText(
+                                context,
+                                err.message ?: "同步个人考试失败",
+                                Toast.LENGTH_LONG,
+                            ).also { it.show() }
+                        },
+                    )
+                }
+            },
+            graph.nativePlugins.onPluginEvent(CampusAccountStore.EVENT_REMOVE_CALENDAR) { payloadJson ->
+                val result = removeCalendarFromTimetable(payloadJson, graph.timetableStore)
+                activeToast?.cancel()
+                activeToast = Toast.makeText(context, result, Toast.LENGTH_SHORT).also { it.show() }
+                WidgetUpdater.refreshAll(context)
+            },
+        )
+        onDispose {
+            mainHandler.removeCallbacks(flushAddToast)
+            disposers.forEach { it() }
         }
+    }
+
+    LaunchedEffect(Unit) {
         graph.timetableStore.timetable.collect {
             graph.pluginRuntime.emitHostEvent("timetable.updated")
             graph.nativePlugins.emitHostEvent("timetable.updated")
@@ -1512,30 +1560,36 @@ private fun appVersionCode(context: Context): Long = runCatching {
     }
 }.getOrDefault(0L)
 
+private data class AddCourseOutcome(
+    val action: TimetableExamDedup.Action?,
+    val message: String,
+)
+
 private fun addCourseFromPlugin(
     payloadJson: String,
     store: com.openschedule.core.data.TimetableStore,
-): String {
-    val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return "无效的日程数据"
+): AddCourseOutcome {
+    val obj = runCatching { JSONObject(payloadJson) }.getOrNull()
+        ?: return AddCourseOutcome(null, "无效的日程数据")
     val incomingName = obj.optString("name").trim()
-    if (incomingName.isBlank()) return "缺少日程名称"
+    if (incomingName.isBlank()) return AddCourseOutcome(null, "缺少日程名称")
     val dateStr = obj.optString("date").trim()
     val startStr = obj.optString("startTime").trim()
     val endStr = obj.optString("endTime").trim()
     val location = obj.optString("location").trim()
     val teacher = obj.optString("teacher").trim()
-    val note = obj.optString("note").trim()
+    val rawNote = obj.optString("note").trim()
 
-    val isExam = incomingName.contains("考") || teacher.contains("考") || note.contains("考试")
+    val isExam = TimetableExamDedup.isExamEntry(incomingName, teacher, rawNote)
     val rawName = if (isExam) {
-        val stripped = incomingName
-            .removePrefix("【考试】")
-            .removePrefix("[考试]")
-            .replace(Regex("[（(][^）)]*考[^）)]*[）)]\\s*$"), "")
-            .trim()
-        "【考试】${stripped.ifBlank { incomingName }}"
+        TimetableExamDedup.canonicalExamName(incomingName)
     } else {
         incomingName
+    }
+    val note = if (isExam && dateStr.isNotBlank() && !rawNote.contains(dateStr)) {
+        if (rawNote.isBlank()) "考试日期 $dateStr" else "$rawNote · $dateStr"
+    } else {
+        rawNote
     }
 
     val timetable = store.active
@@ -1560,16 +1614,12 @@ private fun addCourseFromPlugin(
     }
 
     val (startPeriod, endPeriod) = matchPeriods(timetable, startStr, endStr)
-    val already = timetable.courses.any { c ->
-        c.name == rawName &&
-            c.day == day &&
-            c.startPeriod == startPeriod &&
-            (weeks.isEmpty() || c.weeks == weeks)
-    }
-    if (already) return "「$rawName」已在课表中"
-
-    val course = Course(
-        id = "exam_${java.util.UUID.randomUUID().toString().take(8)}",
+    val candidate = Course(
+        id = if (isExam) {
+            "exam_${java.util.UUID.randomUUID().toString().take(8)}"
+        } else {
+            "plg_${java.util.UUID.randomUUID().toString().take(8)}"
+        },
         name = rawName,
         teacher = teacher,
         location = location,
@@ -1580,9 +1630,43 @@ private fun addCourseFromPlugin(
         color = if (isExam) 13 else 14,
         note = note,
     )
-    store.update { it.copy(totalWeeks = maxOf(it.totalWeeks, targetTotalWeeks), courses = it.courses + course) }
-    val weekHint = if (weeks.isNotEmpty()) "第${weeks.first()}周 " else ""
-    return "已加入课表：$rawName（${weekHint}第$startPeriod-${endPeriod}节）"
+
+    val upsert = TimetableExamDedup.upsertCourse(
+        existingCourses = timetable.courses,
+        incoming = candidate,
+        incomingDate = dateStr,
+    )
+    return when (upsert.action) {
+        TimetableExamDedup.Action.DUPLICATE -> AddCourseOutcome(
+            action = TimetableExamDedup.Action.DUPLICATE,
+            message = "「$rawName」已在课表中，未重复添加",
+        )
+        TimetableExamDedup.Action.UPDATED -> {
+            store.update {
+                it.copy(
+                    totalWeeks = maxOf(it.totalWeeks, targetTotalWeeks),
+                    courses = upsert.courses,
+                )
+            }
+            AddCourseOutcome(
+                action = TimetableExamDedup.Action.UPDATED,
+                message = "已更新课表中的「$rawName」",
+            )
+        }
+        TimetableExamDedup.Action.ADDED -> {
+            store.update {
+                it.copy(
+                    totalWeeks = maxOf(it.totalWeeks, targetTotalWeeks),
+                    courses = upsert.courses,
+                )
+            }
+            val weekHint = if (weeks.isNotEmpty()) "第${weeks.first()}周 " else ""
+            AddCourseOutcome(
+                action = TimetableExamDedup.Action.ADDED,
+                message = "已加入课表：$rawName（${weekHint}第$startPeriod-${endPeriod}节）",
+            )
+        }
+    }
 }
 
 private fun matchPeriods(
@@ -1653,7 +1737,18 @@ private fun mergeCalendarIntoTimetable(
             "TEACHING" -> Triple("[校历] ", 5, "校历同步")
             else -> Triple("[校历] ", 0, "校历同步")
         }
-        val keyBase = if (title.startsWith("[") || title.startsWith("【")) title else "$prefix$title"
+        val keyBase = if (category == "EXAM") {
+            TimetableExamDedup.canonicalExamName(title)
+        } else if (title.startsWith("[") || title.startsWith("【")) {
+            title
+        } else {
+            "$prefix$title"
+        }
+        val effectiveNoteTag = if (category == "EXAM" && startDate == endDate) {
+            "$noteTag · $startDate"
+        } else {
+            noteTag
+        }
         val loc = detail.ifBlank { "校历安排" }
         val (pStart, pEnd) = if (startTime.isNotBlank()) {
             matchPeriods(active, startTime, endTime)
@@ -1673,7 +1768,7 @@ private fun mergeCalendarIntoTimetable(
                         startPeriod = pStart,
                         endPeriod = pEnd,
                         color = colorIdx,
-                        note = noteTag,
+                        note = effectiveNoteTag,
                         location = loc,
                     )
                     groupedWeeks.getOrPut(key) { linkedSetOf() }.add(week)
@@ -1683,27 +1778,25 @@ private fun mergeCalendarIntoTimetable(
         }
     }
 
-    val existingSignatures = active.courses.mapTo(mutableSetOf()) { c ->
-        "${c.name}|${c.day}|${c.startPeriod}|${c.weeks.sorted().joinToString(",")}"
-    }
-
-    val generated = groupedWeeks.mapNotNull { (key, weeks) ->
-        val sig = "${key.name}|${key.day}|${key.startPeriod}|${weeks.sorted().joinToString(",")}"
-        if (sig in existingSignatures) {
-            null
-        } else {
-            Course(
-                id = "cal_${java.util.UUID.randomUUID().toString().take(8)}",
-                name = key.name,
-                teacher = "华农校历",
-                location = key.location,
-                day = key.day,
-                startPeriod = key.startPeriod,
-                endPeriod = key.endPeriod,
-                weeks = weeks.toSet(),
-                color = key.color,
-                note = key.note,
-            )
+    val existingPlusAccepted = active.courses.toMutableList()
+    val generated = mutableListOf<Course>()
+    groupedWeeks.forEach { (key, weeks) ->
+        val candidate = Course(
+            id = "cal_${java.util.UUID.randomUUID().toString().take(8)}",
+            name = key.name,
+            teacher = "华农校历",
+            location = key.location,
+            day = key.day,
+            startPeriod = key.startPeriod,
+            endPeriod = key.endPeriod,
+            weeks = weeks.toSet(),
+            color = key.color,
+            note = key.note,
+        )
+        val dupIdx = TimetableExamDedup.findDuplicateIndex(existingPlusAccepted, candidate)
+        if (dupIdx < 0) {
+            generated += candidate
+            existingPlusAccepted += candidate
         }
     }
 

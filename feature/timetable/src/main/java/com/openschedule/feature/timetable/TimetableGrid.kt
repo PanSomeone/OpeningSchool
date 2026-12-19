@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -42,6 +44,7 @@ import com.openschedule.core.model.AppSettings
 import com.openschedule.core.model.Course
 import com.openschedule.core.model.CourseSlot
 import com.openschedule.core.model.Timetable
+import com.openschedule.core.model.TimetableOverlapLayout
 import com.openschedule.core.model.WeekMath
 import com.openschedule.core.model.normalizedColor
 import com.openschedule.core.ui.LocalCourseColors
@@ -278,24 +281,39 @@ private fun DayColumn(
     val cellHeightPx = with(LocalDensity.current) { cellHeight.toPx() }
     val lineColor = MaterialTheme.colorScheme.outlineVariant
     val primaryColor = MaterialTheme.colorScheme.primary
-    val colors = LocalCourseColors.current
-    val isDark = LocalIsDarkTheme.current
     val cornerDp = settings.courseCornerRadius
         .coerceIn(AppSettings.MIN_COURSE_CORNER_RADIUS, AppSettings.MAX_COURSE_CORNER_RADIUS)
         .dp
     val cardOpacity = settings.courseOpacity.coerceIn(AppSettings.MIN_COURSE_OPACITY, 1f)
+    val placements = remember(occurrences, periodCount) {
+        TimetableOverlapLayout.layout(
+            items = occurrences,
+            periodCount = periodCount,
+            startPeriodOf = { it.slot.startPeriod },
+            endPeriodOf = { it.slot.endPeriod },
+        )
+    }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .clipToBounds()
-            .pointerInput(day, occurrences, cellHeightPx) {
+            .pointerInput(day, placements, cellHeightPx) {
                 detectTapGestures { offset ->
                     val period = (offset.y / cellHeightPx).toInt() + 1
-                    val hit = occurrences.firstOrNull {
-                        period in it.slot.startPeriod..it.slot.endPeriod
+                    val xFraction = if (size.width > 0) {
+                        (offset.x / size.width.toFloat()).coerceIn(0f, 0.9999f)
+                    } else {
+                        0f
+                    }
+                    val hit = placements.firstOrNull { placement ->
+                        val startFrac = placement.columnIndex.toFloat() / placement.columnCount
+                        val endFrac = (placement.columnIndex + placement.columnSpan).toFloat() / placement.columnCount
+                        period in placement.startPeriod..placement.endPeriod &&
+                            xFraction >= startFrac &&
+                            xFraction < endFrac
                     }
                     if (hit != null) {
-                        onCourseClick(hit.course)
+                        onCourseClick(hit.item.course)
                     } else if (period in 1..periodCount) {
                         onEmptyClick(day, period)
                     }
@@ -331,12 +349,28 @@ private fun DayColumn(
             }
         }
 
-        occurrences.forEach { occurrence ->
+        val dayWidth = maxWidth
+        placements.forEach { placement ->
+            val occurrence = placement.item
             val course = occurrence.course
             val slot = occurrence.slot
-            val start = slot.startPeriod.coerceAtLeast(1)
-            val end = slot.endPeriod.coerceAtMost(periodCount)
-            if (start > end) return@forEach
+            val start = placement.startPeriod
+            val end = placement.endPeriod
+            val isSplit = placement.columnCount > 1 && placement.columnSpan < placement.columnCount
+            val slotWidth = dayWidth * placement.columnSpan / placement.columnCount
+            val slotOffsetX = dayWidth * placement.columnIndex / placement.columnCount
+            val startPad = if (placement.columnIndex == 0) 2.dp else 0.75.dp
+            val endPad = if (placement.columnIndex + placement.columnSpan == placement.columnCount) 2.dp else 0.75.dp
+            val effectiveTextScale = when {
+                placement.columnCount >= 3 && placement.columnSpan == 1 -> textScale * 0.78f
+                isSplit -> textScale * 0.88f
+                else -> textScale
+            }
+            val effectiveCorner = if (placement.columnCount >= 3 && placement.columnSpan == 1) {
+                cornerDp.coerceAtMost(8.dp)
+            } else {
+                cornerDp
+            }
 
             TimetableCourseCard(
                 name = course.name,
@@ -344,19 +378,20 @@ private fun DayColumn(
                 location = displayLocation(course.location),
                 colorIndex = course.color,
                 customColor = course.customColor,
-                periodSpan = slot.periodSpan,
+                periodSpan = end - start + 1,
                 cardStyle = settings.courseCardStyle,
-                textScale = textScale,
-                cornerDp = cornerDp,
+                textScale = effectiveTextScale,
+                cornerDp = effectiveCorner,
                 cardOpacity = cardOpacity,
                 showTeacher = settings.showCourseTeacher,
                 showLocation = settings.showCourseLocation,
                 isCurrentWeek = occurrence.isCurrentWeek,
+                compact = isSplit,
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .width(slotWidth)
                     .height(cellHeight * (end - start + 1) - 4.dp)
-                    .offset(y = cellHeight * (start - 1) + 2.dp)
-                    .padding(horizontal = 2.dp)
+                    .offset(x = slotOffsetX, y = cellHeight * (start - 1) + 2.dp)
+                    .padding(start = startPad, end = endPad)
                     .semantics {
                         contentDescription =
                             "${course.name}，${WeekMath.dayLabel(slot.day)}，第${slot.startPeriod}到${slot.endPeriod}节"
@@ -385,6 +420,7 @@ internal fun TimetableCourseCard(
     showTeacher: Boolean,
     showLocation: Boolean,
     isCurrentWeek: Boolean = true,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalCourseColors.current
@@ -437,7 +473,12 @@ internal fun TimetableCourseCard(
         border = border,
         modifier = modifier,
     ) {
-        Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 2.dp else 4.dp,
+                vertical = if (compact) 2.dp else 3.dp,
+            ),
+        ) {
             Text(
                 text = if (isCurrentWeek) name else "[非本周] $name",
                 fontSize = (11f * textScale).sp,

@@ -44,7 +44,7 @@ class HzauPluginsPackageTest {
         "hzau.calendar" to ("1.3.0" to "com.openschedule.plugin.hzau.calendar.CalendarPlugin"),
         "hzau.health" to ("2.3.1" to "com.openschedule.plugin.hzau.health.HealthCloudPlugin"),
         "hzau.utilities" to ("2.2.0" to "com.openschedule.plugin.hzau.utilities.UtilitiesPlugin"),
-        "hzau.mobility" to ("2.3.1" to "com.openschedule.plugin.hzau.mobility.MobilityPlugin"),
+        "hzau.mobility" to ("2.4.0" to "com.openschedule.plugin.hzau.mobility.MobilityPlugin"),
         "hzau.freeroom" to ("2.2.1" to "com.openschedule.plugin.hzau.freeroom.FreeRoomPlugin"),
         "hzau.library" to ("2.2.0" to "com.openschedule.plugin.hzau.library.LibraryPlugin"),
         "hzau.exams" to ("2.3.0" to "com.openschedule.plugin.hzau.exams.ExamsPlugin"),

@@ -2,18 +2,25 @@ package com.openschedule.feature.home
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -79,7 +86,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -168,6 +178,8 @@ private const val TYPE_FOLDER = "folder"
 private const val CELL_HEIGHT_DP = 122
 private const val COLLISION_DWELL_MS = 220L
 private const val EMPTY_CELL_DWELL_MS = 60L
+private const val ENTER_EDIT_HOLD_MS = 550L
+private const val EDIT_DRAG_HOLD_MS = 280L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -444,6 +456,7 @@ fun HomeScreen(
                         HomeCanvas(
                             layout = safeLayout,
                             editMode = editMode,
+                            onEnterEditMode = { editMode = true },
                             meta = meta,
                             externalWidgets = externalWidgets,
                             shortcuts = installedShortcuts,
@@ -584,6 +597,7 @@ fun HomeScreen(
 private fun HomeCanvas(
     layout: HomeLayout,
     editMode: Boolean,
+    onEnterEditMode: () -> Unit,
     meta: List<WidgetMeta>,
     externalWidgets: List<HomeWidgetSpec>,
     shortcuts: List<HomeShortcut>,
@@ -819,7 +833,21 @@ private fun HomeCanvas(
             settleAndResetDrag(dragId, dragStart, dragStart, dragOffset)
         }
 
-        Box(modifier = Modifier.fillMaxWidth().height(gridHeight)) {
+        val latestEditMode by rememberUpdatedState(editMode)
+        val latestOnEnterEditMode by rememberUpdatedState(onEnterEditMode)
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(gridHeight)
+                .pointerInput(editMode) {
+                    if (editMode) return@pointerInput
+                    detectHoldOnly(holdDurationMs = ENTER_EDIT_HOLD_MS) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        latestOnEnterEditMode()
+                    }
+                },
+        ) {
             if (editMode) {
                 val emptyAlpha = if (dragId != null) 0.28f else 1f
                 for (row in 0 until rows) {
@@ -971,6 +999,18 @@ private fun HomeCanvas(
                     } else {
                         bumpScale.value
                     }
+                    val jiggleTransition = rememberInfiniteTransition(label = "widgetJiggle")
+                    val jiggleAngle by jiggleTransition.animateFloat(
+                        initialValue = -0.85f,
+                        targetValue = 0.85f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 135, easing = LinearEasing),
+                            repeatMode = RepeatMode.Reverse,
+                            initialStartOffset = StartOffset((widget.id.hashCode() and 0x7FFFFFFF) % 130),
+                        ),
+                        label = "jiggleAngle",
+                    )
+                    val activeRotation = if (editMode && !dragging && !settling) jiggleAngle else 0f
                     val activeTx = when {
                         dragging -> dragOffset.x
                         settling -> settlingOffset.value.x
@@ -1003,6 +1043,7 @@ private fun HomeCanvas(
                                 translationY = activeTy
                                 scaleX = finalScale
                                 scaleY = finalScale
+                                rotationZ = activeRotation
                             },
                     ) {
                         if (available) {
@@ -1025,7 +1066,21 @@ private fun HomeCanvas(
                                         } else {
                                             Modifier
                                         },
-                                    ),
+                                    )
+                                    .pointerInput(widget.id, stepX, stepY) {
+                                        detectHoldThenDrag(
+                                            holdDurationMs = {
+                                                if (latestEditMode) EDIT_DRAG_HOLD_MS else ENTER_EDIT_HOLD_MS
+                                            },
+                                            onHoldStart = {
+                                                if (!latestEditMode) latestOnEnterEditMode()
+                                                beginDrag(widget.id)
+                                            },
+                                            onDrag = { delta -> updateDrag(delta) },
+                                            onDragEnd = { endDrag() },
+                                            onDragCancel = { cancelDrag() },
+                                        )
+                                    },
                             ) {
                                 val fontScale = when {
                                     widget.colSpan == 2 && widget.rowSpan == 2 -> 1.10f
@@ -1052,62 +1107,14 @@ private fun HomeCanvas(
                                         todayFinished = todayFinished,
                                         weather = weather,
                                         loadingWeather = loadingWeather,
-                                        onOpen = onOpen,
-                                        onOpenWeather = onOpenWeather,
-                                        onOpenFolder = { onOpenFolder(widget.id) },
-                                    )
-                                }
-                            }
-
-                            if (!editMode) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 6.dp, end = 6.dp)
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                                        )
-                                        .pointerInput(widget.id, stepX, stepY) {
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = { beginDrag(widget.id) },
-                                                onDrag = { change, amount ->
-                                                    change.consume()
-                                                    updateDrag(amount)
-                                                },
-                                                onDragEnd = { endDrag() },
-                                                onDragCancel = { cancelDrag() },
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        Icons.Filled.DragIndicator,
-                                        contentDescription = "长按拖动组件",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            .copy(alpha = 0.45f),
-                                        modifier = Modifier.size(15.dp),
+                                        onOpen = { targetId -> if (!editMode) onOpen(targetId) },
+                                        onOpenWeather = { if (!editMode) onOpenWeather() },
+                                        onOpenFolder = { if (!editMode) onOpenFolder(widget.id) },
                                     )
                                 }
                             }
 
                             if (editMode) {
-                                Box(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .pointerInput(widget.id, stepX, stepY) {
-                                            detectDragGestures(
-                                                onDragStart = { beginDrag(widget.id) },
-                                                onDrag = { change, amount ->
-                                                    change.consume()
-                                                    updateDrag(amount)
-                                                },
-                                                onDragEnd = { endDrag() },
-                                                onDragCancel = { cancelDrag() },
-                                            )
-                                        },
-                                )
                                 WidgetEditControls(
                                     isFolder = widget.type == TYPE_FOLDER,
                                     onRemove = { onRemove(widget.id) },
@@ -2668,6 +2675,104 @@ private fun HomeCompactListMode(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * iOS-style hold-to-edit & hold-to-drag gesture:
+ * - Short taps in normal mode and vertical scroll swipes are never consumed.
+ * - Holding within touchSlop for [holdDurationMs] lifts the widget and begins dragging.
+ * - Accidental short taps on widgets while already in edit mode are swallowed so pages don't open.
+ */
+private suspend fun PointerInputScope.detectHoldThenDrag(
+    holdDurationMs: () -> Long,
+    onHoldStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+) {
+    val touchSlop = viewConfiguration.touchSlop
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val pointerId = down.id
+        val downPosition = down.position
+        val waitMs = holdDurationMs()
+        val isShortEditHold = waitMs <= EDIT_DRAG_HOLD_MS
+        var cancelledBeforeHold = false
+
+        withTimeoutOrNull(waitMs) {
+            while (true) {
+                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == pointerId }
+                if (change == null) {
+                    cancelledBeforeHold = true
+                    break
+                }
+                if (!change.pressed) {
+                    // Swallow short tap on widget body while already in edit mode so plugins don't launch.
+                    if (isShortEditHold) change.consume()
+                    cancelledBeforeHold = true
+                    break
+                }
+                if ((change.position - downPosition).getDistance() > touchSlop) {
+                    cancelledBeforeHold = true
+                    break
+                }
+            }
+        }
+        if (cancelledBeforeHold) return@awaitEachGesture
+
+        onHoldStart()
+        while (true) {
+            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == pointerId }
+            if (change == null) {
+                onDragCancel()
+                break
+            }
+            if (!change.pressed) {
+                change.consume()
+                onDragEnd()
+                break
+            }
+            val delta = change.positionChange()
+            change.consume()
+            if (delta != Offset.Zero) {
+                onDrag(delta)
+            }
+        }
+    }
+}
+
+/** Long-press detector on empty home canvas space (enters edit mode like iOS Home Screen). */
+private suspend fun PointerInputScope.detectHoldOnly(
+    holdDurationMs: Long,
+    onHoldTriggered: () -> Unit,
+) {
+    val touchSlop = viewConfiguration.touchSlop
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = true)
+        val pointerId = down.id
+        val downPosition = down.position
+        var cancelled = false
+
+        withTimeoutOrNull(holdDurationMs) {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == pointerId }
+                if (change == null || !change.pressed || change.isConsumed) {
+                    cancelled = true
+                    break
+                }
+                if ((change.position - downPosition).getDistance() > touchSlop) {
+                    cancelled = true
+                    break
+                }
+            }
+        }
+        if (!cancelled) {
+            onHoldTriggered()
         }
     }
 }

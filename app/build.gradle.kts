@@ -21,8 +21,8 @@ android {
         applicationId = "com.openschedule"
         minSdk = 26
         targetSdk = 37
-        versionCode = 33
-        versionName = "1.2.6"
+        versionCode = 34
+        versionName = "1.2.7"
     }
 
     signingConfigs {

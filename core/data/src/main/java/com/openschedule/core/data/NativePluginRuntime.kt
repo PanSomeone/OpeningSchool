@@ -95,10 +95,17 @@ class NativePluginRuntime(
     private val listeners = mutableMapOf<String, MutableMap<String, MutableList<(String) -> Unit>>>()
     private val hostListeners = mutableMapOf<String, MutableList<(String) -> Unit>>()
 
-    /** Registers a host-side listener for events emitted by native plugins (e.g. timetable.add_course). */
-    fun onPluginEvent(channel: String, handler: (payloadJson: String) -> Unit) {
-        if (channel.isBlank()) return
-        hostListeners.getOrPut(channel) { mutableListOf() } += handler
+    /**
+     * Registers a host-side listener for events emitted by native plugins (e.g. timetable.add_course).
+     * Returns an unregister callback so UI hosts can clean up across recreations without duplicating handlers.
+     */
+    fun onPluginEvent(channel: String, handler: (payloadJson: String) -> Unit): () -> Unit {
+        if (channel.isBlank()) return {}
+        val list = hostListeners.getOrPut(channel) { mutableListOf() }
+        list += handler
+        return {
+            hostListeners[channel]?.remove(handler)
+        }
     }
 
     private val _plugins = MutableStateFlow<List<PluginInfo>>(emptyList())

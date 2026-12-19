@@ -122,10 +122,7 @@ class AnnouncementStore(context: Context) {
         json.decodeFromString(AnnouncementFeed.serializer(), raw)
             .announcements
             .filter { it.id.isNotBlank() && it.title.isNotBlank() }
-            .sortedWith(
-                compareByDescending<Announcement> { it.pinned }
-                    .thenByDescending { it.date },
-            )
+            .sortedByDescending { it.date }
 
     private companion object {
         const val PREFS_NAME = "openschedule_announcements"
