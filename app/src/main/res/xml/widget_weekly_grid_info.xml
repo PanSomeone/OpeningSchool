@@ -2,6 +2,7 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_weekly_grid_desc"
     android:initialLayout="@layout/widget_weekly_grid"
+    android:previewLayout="@layout/widget_weekly_grid"
     android:minWidth="250dp"
     android:minHeight="250dp"
     android:resizeMode="horizontal|vertical"

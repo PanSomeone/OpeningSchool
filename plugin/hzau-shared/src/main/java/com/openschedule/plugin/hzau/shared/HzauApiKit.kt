@@ -1156,6 +1156,108 @@ class HzauCasSession {
         )
         return JSONObject(body)
     }
+
+    /** 发送携带当前 CAS 子站 Cookie 的 JSON POST 请求。 */
+    fun requestJsonPost(url: String, jsonBody: String = "{}"): Pair<String, String> {
+        val u = URL(url)
+        val conn = (u.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "Mozilla/5.0")
+            setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            val ck = cookieHeader(u.host)
+            if (ck.isNotEmpty()) setRequestProperty("Cookie", ck)
+            doOutput = true
+        }
+        return try {
+            conn.outputStream.use { it.write(jsonBody.toByteArray(StandardCharsets.UTF_8)) }
+            val code = conn.responseCode
+            storeCookies(u.host, conn)
+            val stream = if (code in 200..399) conn.inputStream else conn.errorStream
+            val text = stream?.use {
+                BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText()
+            }.orEmpty()
+            conn.url.toString() to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // ---- 图书馆座位预约 (libseat.hzau.edu.cn) ----
+
+    fun ensureLibSeatSso() {
+        val target = "https://libseat.hzau.edu.cn/login?targetUri=%2F"
+        val (u, _) = request("GET", "https://cas-paas.hzau.edu.cn/cas/login?service=${HzauHttp.encode(target)}")
+        if (u.contains("cas-paas.hzau.edu.cn")) {
+            throw HzauApiException("图书馆座位预约 CAS 认证未通过，请重新登录")
+        }
+    }
+
+    fun fetchLibSeatFree(onDate: String = ""): String {
+        ensureLibSeatSso()
+        val url = "http://libseat.hzau.edu.cn/freeBook/ajaxSearch" +
+            "?onDate=${HzauHttp.encode(onDate)}&building=null&room=null&hour=null&startMin=null&endMin=null&power=null&window=null"
+        return request("GET", url).second
+    }
+
+    fun fetchLibSeatHistoryHtml(): String {
+        ensureLibSeatSso()
+        return request("GET", "http://libseat.hzau.edu.cn/history?type=SEAT").second
+    }
+
+    fun fetchLibSeatViolationsHtml(): String {
+        ensureLibSeatSso()
+        return request("GET", "http://libseat.hzau.edu.cn/user/violations").second
+    }
+
+    // ---- 图书馆信息空间/研讨间预约 (libroom.hzau.edu.cn -> 218.199.76.10) ----
+
+    fun ensureLibRoomSso() {
+        val service = "http://libroom.hzau.edu.cn/loginall.aspx?page=center"
+        val (u, _) = request("GET", "https://cas-paas.hzau.edu.cn/cas/login?service=${HzauHttp.encode(service)}")
+        if (u.contains("cas-paas.hzau.edu.cn")) {
+            throw HzauApiException("图书馆信息空间 CAS 认证未通过，请重新登录")
+        }
+    }
+
+    fun fetchLibRoomStatus(kindId: String, dateYmd: String): String {
+        ensureLibRoomSso()
+        val url = "http://218.199.76.10/ClientWeb/pro/ajax/device.aspx" +
+            "?dev_order=&kind_order=&classkind=1&display=cld&md=d&kind_id=${HzauHttp.encode(kindId)}" +
+            "&purpose=&selectOpenAty=&cld_name=default&date=${HzauHttp.encode(dateYmd)}&act=get_rsv_sta"
+        return request("GET", url).second
+    }
+
+    fun fetchLibRoomHistory(): String {
+        ensureLibRoomSso()
+        return request(
+            "GET",
+            "http://218.199.76.10/ClientWeb/pro/ajax/center.aspx?act=get_History_resv&strat=90&StatFlag=New",
+        ).second
+    }
+
+    // ---- 校园维修 / 宿舍报修 (bx.hzau.edu.cn) ----
+
+    fun ensureRepairSso() {
+        val (u, _) = request(
+            "GET",
+            "https://cas-paas.hzau.edu.cn/cas/login?service=${HzauHttp.encode("https://bx.hzau.edu.cn/appcasRepaire/sso/login.jsp")}",
+        )
+        if (u.contains("cas-paas.hzau.edu.cn")) {
+            throw HzauApiException("校园维修 CAS 认证未通过，请重新登录")
+        }
+    }
+
+    fun fetchMyRepairs(studentId: String): String {
+        ensureRepairSso()
+        val ts = System.currentTimeMillis()
+        val url = "https://bx.hzau.edu.cn/appor/wx/repair/list" +
+            "?t=$ts&applicantId=${HzauHttp.encode(studentId)}&queryMyRepair=1&page=1&size=15"
+        return requestJsonPost(url, "{}").second
+    }
 }
 
 /** 纯 Kotlin 轻量 HTML 表格提取器（先剥离 script/style/注释，防止 JS 代码混入）。 */
@@ -1756,6 +1858,178 @@ object HzauParsers {
         val eDate = e.substringBefore(" ")
         val eTime = e.substringAfter(" ", e)
         return if (sDate == eDate && s.contains(" ")) "$s - $eTime" else "$s ~ $e"
+    }
+
+    // ---- 图书馆座位预约 / 信息空间 / 宿舍报修解析 ----
+
+    data class LibSeatEntry(
+        val id: String,
+        val seatNo: String,
+        val roomName: String,
+        val hasPower: Boolean = false,
+        val hasWindow: Boolean = false,
+    )
+
+    data class LibSeatRecord(
+        val title: String,
+        val timeText: String,
+        val status: String,
+    )
+
+    data class LibRoomEntry(
+        val title: String,
+        val labName: String,
+        val openRange: String,
+        val bookedRanges: List<String>,
+    )
+
+    data class RepairTicket(
+        val orderNo: String,
+        val location: String,
+        val content: String,
+        val statusLabel: String,
+        val submitTime: String,
+    )
+
+    private val htmlTagRe = Regex("<[^>]+>")
+    private val seatLiRe = Regex("<li[^>]*id=[\"']seat_(\\d+)[\"'][^>]*>([\\s\\S]*?)</li>", RegexOption.IGNORE_CASE)
+
+    fun parseLibSeatFree(rawJson: String): List<LibSeatEntry> {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val html = obj.optString("seatStr").ifBlank { rawJson }
+        val out = mutableListOf<LibSeatEntry>()
+        seatLiRe.findAll(html).forEach { m ->
+            val id = m.groupValues[1]
+            val inner = m.groupValues[2]
+            val plain = inner
+                .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), " ")
+                .replace(htmlTagRe, " ")
+                .replace("&nbsp;", " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val parts = plain.split(" ", limit = 2)
+            val seatNo = parts.firstOrNull().orEmpty()
+            val roomName = parts.getOrNull(1).orEmpty().ifBlank { "阅览区" }
+            val hasPower = inner.contains("power", ignoreCase = true) || plain.contains("电源")
+            val hasWindow = inner.contains("window", ignoreCase = true) || plain.contains("靠窗")
+            if (seatNo.isNotBlank()) {
+                out += LibSeatEntry(id, seatNo, roomName, hasPower, hasWindow)
+            }
+        }
+        return out
+    }
+
+    fun parseLibSeatRecords(html: String): List<LibSeatRecord> {
+        val tables = HtmlTables.parse(html)
+        val out = mutableListOf<LibSeatRecord>()
+        tables.forEach { rows ->
+            rows.drop(1).forEach { cells ->
+                if (cells.size >= 2) {
+                    val title = cells.getOrNull(0).orEmpty()
+                    val time = cells.getOrNull(1).orEmpty()
+                    val status = cells.lastOrNull().orEmpty()
+                    if (title.isNotBlank() && !title.contains("预约记录")) {
+                        out += LibSeatRecord(title, time, status)
+                    }
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            val blockRe = Regex("<(?:dl|div)[^>]*class=[\"'][^\"']*(?:history|item|record)[^\"']*[\"'][^>]*>([\\s\\S]*?)</(?:dl|div)>", RegexOption.IGNORE_CASE)
+            blockRe.findAll(html).take(20).forEach { m ->
+                val text = m.groupValues[1]
+                    .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), " · ")
+                    .replace(htmlTagRe, " ")
+                    .replace("&nbsp;", " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (text.length in 6..180) {
+                    out += LibSeatRecord(text, "", "")
+                }
+            }
+        }
+        return out
+    }
+
+    fun parseLibRoomStatus(rawJson: String): List<LibRoomEntry> {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val arr = obj.optJSONArray("data") ?: return emptyList()
+        val out = mutableListOf<LibRoomEntry>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val title = item.optString("title").ifBlank { item.optString("name") }.trim()
+            if (title.isBlank()) continue
+            val labName = item.optString("labName").trim()
+            val openStart = item.optString("openStart").trim()
+            val openEnd = item.optString("openEnd").trim()
+            val openRange = if (openStart.isNotBlank() && openEnd.isNotBlank()) "$openStart-$openEnd" else "08:00-21:00"
+            val tsArr = item.optJSONArray("ts")
+            val booked = mutableListOf<String>()
+            if (tsArr != null) {
+                for (j in 0 until tsArr.length()) {
+                    val slot = tsArr.optJSONObject(j) ?: continue
+                    val s = slot.optString("start").substringAfter(" ").take(5)
+                    val e = slot.optString("end").substringAfter(" ").take(5)
+                    if (s.isNotBlank() && e.isNotBlank()) booked += "$s-$e"
+                }
+            }
+            out += LibRoomEntry(title, labName, openRange, booked)
+        }
+        return out
+    }
+
+    fun parseLibRoomHistory(rawJson: String): List<LibSeatRecord> {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val arr = obj.optJSONArray("data") ?: return emptyList()
+        val out = mutableListOf<LibSeatRecord>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val title = item.optString("devName").ifBlank { item.optString("title") }.trim()
+            val time = listOf(item.optString("begin"), item.optString("end"))
+                .filter { it.isNotBlank() }
+                .joinToString(" - ")
+            val status = item.optString("states").ifBlank { item.optString("state") }
+                .replace(htmlTagRe, "")
+                .trim()
+            if (title.isNotBlank() || time.isNotBlank()) {
+                out += LibSeatRecord(title.ifBlank { "研讨间预约" }, time, status)
+            }
+        }
+        return out
+    }
+
+    fun parseRepairTickets(rawJson: String): List<RepairTicket> {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val data = obj.opt("data")
+        val arr = when (data) {
+            is JSONArray -> data
+            is JSONObject -> data.optJSONArray("records")
+                ?: data.optJSONArray("list")
+                ?: data.optJSONArray("rows")
+                ?: JSONArray()
+            else -> obj.optJSONArray("rows") ?: JSONArray()
+        }
+        val out = mutableListOf<RepairTicket>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val orderNo = o.optString("repairNo").ifBlank { o.optString("orderNo") }.ifBlank { o.optString("id") }
+            val loc = listOf(
+                o.optString("campusName"),
+                o.optString("buildingName"),
+                o.optString("address").ifBlank { o.optString("detailedAddress") },
+            ).filter { it.isNotBlank() && it != "null" }.joinToString(" · ")
+            val content = o.optString("repairContent")
+                .ifBlank { o.optString("description") }
+                .ifBlank { o.optString("maintenanceItemName") }
+                .ifBlank { "宿舍报修" }
+            val status = o.optString("statusName")
+                .ifBlank { o.optString("stateName") }
+                .ifBlank { o.optString("repairState") }
+                .ifBlank { "处理中" }
+            val time = o.optString("createTime").ifBlank { o.optString("applyTime") }
+            out += RepairTicket(orderNo, loc, content, status, time)
+        }
+        return out
     }
 }
 

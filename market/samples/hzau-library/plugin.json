@@ -1,8 +1,8 @@
 {
   "id": "hzau.library",
-  "name": "图书馆馆藏检索",
-  "description": "免登录检索华农图书馆 OPAC 馆藏书目（支持全部关键词/书名/作者），展开查看索书号、ISBN 及各借阅区在馆状态。",
-  "version": "2.2.0",
+  "name": "图书馆与预约",
+  "description": "免登录检索华农图书馆 OPAC 馆藏与在馆状态，并支持统一认证直连座位预约（libseat）与研讨间信息空间（libroom）查询。",
+  "version": "2.3.0",
   "apiVersion": 2,
   "type": "native",
   "entry": "classes.dex",

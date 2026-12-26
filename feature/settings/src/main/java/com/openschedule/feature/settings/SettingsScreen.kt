@@ -19,8 +19,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -92,7 +92,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -665,14 +668,11 @@ private fun NavReorderList(
             .fillMaxWidth()
             .height(rowHeight * localOrder.size)
             .pointerInput(rowHeightPx) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { offset -> startDragAtY(offset.y) },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        stepDrag(dragAmount.y)
-                    },
-                    onDragEnd = { finishDrag() },
-                    onDragCancel = { finishDrag() },
+                detectNavHoldDrag(
+                    holdMillis = NAV_ROW_HOLD_MS,
+                    onDragStart = { startY -> startDragAtY(startY) },
+                    onDragY = { deltaY -> stepDrag(deltaY) },
+                    onDragFinish = { finishDrag() },
                 )
             },
     ) {
@@ -805,24 +805,81 @@ private fun NavReorderList(
             }
         }
 
-        // Stationary drag-handle rail over the left grip icons: zero coordinate feedback jitter.
+        // Stationary drag-handle rail over the left grip icons: deliberate hold prevents accidental scroll hijack.
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .size(width = handleWidth, height = rowHeight * localOrder.size)
                 .zIndex(20f)
                 .pointerInput(rowHeightPx) {
-                    detectDragGestures(
-                        onDragStart = { offset -> startDragAtY(offset.y) },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            stepDrag(dragAmount.y)
-                        },
-                        onDragEnd = { finishDrag() },
-                        onDragCancel = { finishDrag() },
+                    detectNavHoldDrag(
+                        holdMillis = NAV_HANDLE_HOLD_MS,
+                        onDragStart = { startY -> startDragAtY(startY) },
+                        onDragY = { deltaY -> stepDrag(deltaY) },
+                        onDragFinish = { finishDrag() },
                     )
                 },
         )
+    }
+}
+
+private const val NAV_HANDLE_HOLD_MS = 520L
+private const val NAV_ROW_HOLD_MS = 650L
+
+private suspend fun PointerInputScope.detectNavHoldDrag(
+    holdMillis: Long,
+    onDragStart: (startY: Float) -> Unit,
+    onDragY: (deltaY: Float) -> Unit,
+    onDragFinish: () -> Unit,
+) {
+    val touchSlop = viewConfiguration.touchSlop
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val pointerId = down.id
+        val startPos = down.position
+
+        // Require a steady hold without moving past touchSlop so normal page scrolling never triggers reorder.
+        var holdCompleted = true
+        try {
+            withTimeout(holdMillis) {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.firstOrNull { it.id == pointerId } ?: run {
+                        holdCompleted = false
+                        break
+                    }
+                    if (!change.pressed || change.isConsumed) {
+                        holdCompleted = false
+                        break
+                    }
+                    if ((change.position - startPos).getDistance() > touchSlop) {
+                        holdCompleted = false
+                        break
+                    }
+                }
+            }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            // Held steadily for holdMillis — engage drag reorder.
+        }
+
+        if (!holdCompleted) return@awaitEachGesture
+
+        onDragStart(startPos.y)
+        try {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                if (!change.pressed) {
+                    change.consume()
+                    break
+                }
+                val dy = change.positionChange().y
+                change.consume()
+                if (dy != 0f) onDragY(dy)
+            }
+        } finally {
+            onDragFinish()
+        }
     }
 }
 
@@ -1538,6 +1595,21 @@ private data class WidgetCatalogItem(
 )
 
 private val DESKTOP_WIDGET_ITEMS = listOf(
+    WidgetCatalogItem(
+        title = "一键热水",
+        size = "2×2",
+        providerClassName = "com.openschedule.app.widget.HotWaterWidgetProvider",
+    ),
+    WidgetCatalogItem(
+        title = "校园速览条",
+        size = "4×1",
+        providerClassName = "com.openschedule.app.widget.CampusBarWidgetProvider",
+    ),
+    WidgetCatalogItem(
+        title = "考试倒计时",
+        size = "2×1",
+        providerClassName = "com.openschedule.app.widget.ExamCountdownWidgetProvider",
+    ),
     WidgetCatalogItem(
         title = "左课表 + 右校园分栏",
         size = "4×2",

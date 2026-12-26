@@ -1,10 +1,10 @@
 {
-    "version": "1.2.7",
-    "title": "开源大学 1.2.7",
-    "notes": "1.2.7 更新要点：\n- 首页支持长按进入编辑模式，按住片刻再拖动防误触\n- 课表及桌面周课表小组件支持同一时间多安排并排展示\n- 添加考试到课表自动去重，不再重复添加\n- 实时校巴插件升级至 2.4.0（纯路线视图）\n- 公告列表按时间顺序整理展示\n- 修复了已知 bug",
+    "version": "1.2.8",
+    "title": "开源大学 1.2.8",
+    "notes": "1.2.8 更新要点：\n- 新增「一键热水」「校园速览条」「考试倒计时」三款安卓原生桌面小组件，支持深浅色与 Android 12+ 动态取色\n- 热水界面新增开启状态动态雾气与蒸汽特效\n- 图书馆插件升级至 2.3.0（新增座位预约与研讨间查询），请假与指南插件升级至 2.3.0（新增宿舍报修进度查询）\n- 优化设置页底部导航拖动排序长按时间，减少误触\n- 修复了已知 bug",
     "pageUrl": "https://gitee.com/PanSomeone/OpeningSchool/releases",
-    "apkUrl": "https://gitee.com/PanSomeone/OpeningSchool/raw/main/releases/OpeningSchool-1.2.7.apk",
-    "fallbackApkUrl": "https://github.com/PanSomeone/OpeningSchool/releases/download/v1.2.7/OpeningSchool-1.2.7.apk",
-    "sha256": "a7a161219a836425e5b311764377f2353f1ea41e0205649905a6c055a24a6b1c",
-    "sizeBytes": 4407260
+    "apkUrl": "https://gitee.com/PanSomeone/OpeningSchool/raw/main/releases/OpeningSchool-1.2.8.apk",
+    "fallbackApkUrl": "https://github.com/PanSomeone/OpeningSchool/releases/download/v1.2.8/OpeningSchool-1.2.8.apk",
+    "sha256": "8fb3883ae10af5c9d8ae66e16dd11fb187d3215f3590c9f67f5f4f4a60a930b3",
+    "sizeBytes": 4433553
 }

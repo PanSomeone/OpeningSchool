@@ -6,14 +6,19 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.RemoteViews
+import android.widget.Toast
+import androidx.core.content.ContextCompat
 import com.openschedule.R
 import com.openschedule.app.MainActivity
 import com.openschedule.core.data.TimetableStore
@@ -23,6 +28,12 @@ import com.openschedule.core.model.Timetable
 import com.openschedule.core.model.TimetableOverlapLayout
 import com.openschedule.core.model.WeekMath
 import com.openschedule.core.model.normalizedColor
+import com.openschedule.plugin.hotwater.HotWaterWidgetBridge
+import com.openschedule.plugin.hotwater.HotWaterWidgetSnapshot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -46,6 +57,13 @@ data class WidgetCourseItem(
     val isFinished: Boolean,
 )
 
+data class NextExamWidgetInfo(
+    val name: String,
+    val daysUntil: Long,
+    val timeText: String,
+    val roomText: String,
+)
+
 data class CampusLiveSummary(
     val dormLabel: String = "电费",
     val powerText: String = "--",
@@ -54,6 +72,15 @@ data class CampusLiveSummary(
     val chargerFreeText: String = "--",
     val runCountText: String = "--",
     val nextExamText: String = "--",
+    val nextExam: NextExamWidgetInfo? = null,
+    val hotWater: HotWaterWidgetSnapshot = HotWaterWidgetSnapshot(
+        signedIn = false,
+        accountName = "",
+        deviceId = "",
+        deviceName = "",
+        deviceCount = 0,
+        isRunning = false,
+    ),
 )
 
 data class WidgetSnapshot(
@@ -77,6 +104,8 @@ data class WidgetSnapshot(
 object WidgetDataHelper {
 
     const val ACTION_REFRESH_ALL = "com.openschedule.widget.ACTION_REFRESH_ALL"
+    const val ACTION_HOTWATER_TOGGLE = "com.openschedule.widget.ACTION_HOTWATER_TOGGLE"
+    const val ACTION_HOTWATER_REFRESH = "com.openschedule.widget.ACTION_HOTWATER_REFRESH"
 
     internal val COURSE_ACCENT_BARS = intArrayOf(
         0xFF2563EB.toInt(), // blue
@@ -298,8 +327,11 @@ object WidgetDataHelper {
             }.getOrNull()
         }.orEmpty().ifBlank { "--" }
 
-        val nextExam = exams["cache_exams"]?.let { raw ->
-            runCatching { findNextExamText(JSONArray(raw)) }.getOrNull()
+        val nextExamInfo = exams["cache_exams"]?.let { raw ->
+            runCatching { findNextExamInfo(JSONArray(raw)) }.getOrNull()
+        }
+        val nextExam = nextExamInfo?.let {
+            if (it.daysUntil <= 0L) "今 ${it.name}" else "${it.daysUntil}天 ${it.name}"
         }.orEmpty().ifBlank { "--" }
 
         return CampusLiveSummary(
@@ -310,37 +342,52 @@ object WidgetDataHelper {
             chargerFreeText = chargerText,
             runCountText = runNum,
             nextExamText = nextExam,
+            nextExam = nextExamInfo,
+            hotWater = HotWaterWidgetBridge.readSnapshot(context),
         )
     }
 
-    private fun findNextExamText(arr: JSONArray): String {
+    private fun findNextExamInfo(arr: JSONArray): NextExamWidgetInfo? {
         val now = LocalDateTime.now()
         val re = Regex("(\\d{4}-\\d{2}-\\d{2})\\s*\\((\\d{2}:\\d{2})-(\\d{2}:\\d{2})\\)")
-        var bestName = ""
-        var bestDays = Long.MAX_VALUE
+        var best: NextExamWidgetInfo? = null
         var bestTime = LocalDateTime.MAX
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val m = re.find(o.optString("kssj")) ?: continue
-            val dtStart = runCatching { LocalDateTime.of(LocalDate.parse(m.groupValues[1]), LocalTime.parse(m.groupValues[2])) }.getOrNull() ?: continue
-            val dtEnd = runCatching { LocalDateTime.of(LocalDate.parse(m.groupValues[1]), LocalTime.parse(m.groupValues[3])) }.getOrNull() ?: dtStart
+            val dateStr = m.groupValues[1]
+            val startStr = m.groupValues[2]
+            val endStr = m.groupValues[3]
+            val dtStart = runCatching { LocalDateTime.of(LocalDate.parse(dateStr), LocalTime.parse(startStr)) }.getOrNull() ?: continue
+            val dtEnd = runCatching { LocalDateTime.of(LocalDate.parse(dateStr), LocalTime.parse(endStr)) }.getOrNull() ?: dtStart
             if (dtEnd.isBefore(now)) continue
             if (dtStart.isBefore(bestTime)) {
                 bestTime = dtStart
-                bestName = o.optString("kcmc")
-                bestDays = ChronoUnit.DAYS.between(now.toLocalDate(), dtStart.toLocalDate())
+                val name = o.optString("kcmc").trim()
+                val room = o.optString("cdmc").trim()
+                val seat = o.optString("zwh").trim()
+                val roomText = listOf(room, if (seat.isNotBlank()) "座$seat" else "")
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                best = NextExamWidgetInfo(
+                    name = name,
+                    daysUntil = ChronoUnit.DAYS.between(now.toLocalDate(), dtStart.toLocalDate()),
+                    timeText = "${dtStart.monthValue}/${dtStart.dayOfMonth} $startStr-$endStr",
+                    roomText = roomText,
+                )
             }
         }
-        return if (bestName.isBlank()) "" else if (bestDays <= 0) "今 $bestName" else "${bestDays}天 $bestName"
+        return best
     }
 
-    fun launchAppIntent(context: Context): PendingIntent {
+    fun launchAppIntent(context: Context, tab: String = "home", requestCode: Int = 0): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (tab.isNotBlank()) putExtra(MainActivity.EXTRA_OPEN_TAB, tab)
         }
         return PendingIntent.getActivity(
             context,
-            0,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -357,6 +404,18 @@ object WidgetDataHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
+
+    fun hotWaterActionIntent(context: Context, action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(context, HotWaterWidgetProvider::class.java).apply {
+            this.action = action
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
 }
 
 object WidgetUpdater {
@@ -369,13 +428,35 @@ object WidgetUpdater {
         DailyListWidgetProvider::class.java,
         WeeklyGridWidgetProvider::class.java,
         CampusLiveWidgetProvider::class.java,
+        HotWaterWidgetProvider::class.java,
+        CampusBarWidgetProvider::class.java,
+        ExamCountdownWidgetProvider::class.java,
     )
 
-    private const val COLOR_TEXT_PRIMARY = 0xFF14161A.toInt()
-    private const val COLOR_TEXT_MUTED = 0xFF8A94A6.toInt()
     private const val COLOR_EXAM_RED = 0xFFDC2626.toInt()
+    private const val COLOR_EXAM_RED_DARK = 0xFFF87171.toInt()
     private const val COLOR_ONGOING_GREEN = 0xFF16A34A.toInt()
+    private const val COLOR_ONGOING_GREEN_DARK = 0xFF4ADE80.toInt()
     private const val COLOR_PRIMARY_BLUE = 0xFF1F5EFF.toInt()
+
+    private fun isDarkMode(context: Context): Boolean =
+        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun textPrimary(context: Context): Int =
+        ContextCompat.getColor(context, R.color.widget_text_primary)
+
+    private fun textMuted(context: Context): Int =
+        if (isDarkMode(context)) 0xFF94A3B8.toInt() else 0xFF8A94A6.toInt()
+
+    private fun primaryAccent(context: Context): Int =
+        ContextCompat.getColor(context, R.color.widget_accent_blue)
+
+    private fun ongoingGreen(context: Context): Int =
+        if (isDarkMode(context)) COLOR_ONGOING_GREEN_DARK else COLOR_ONGOING_GREEN
+
+    private fun examRed(context: Context): Int =
+        if (isDarkMode(context)) COLOR_EXAM_RED_DARK else COLOR_EXAM_RED
 
     private fun safeSnapshot(context: Context): WidgetSnapshot =
         runCatching { WidgetDataHelper.loadSnapshot(context.applicationContext) }.getOrElse {
@@ -445,13 +526,28 @@ object WidgetUpdater {
             DailyListWidgetProvider::class.java -> renderDailyList(context, snapshot)
             WeeklyGridWidgetProvider::class.java -> renderWeeklyGrid(context, snapshot)
             CampusLiveWidgetProvider::class.java -> renderCampusLive(context, snapshot)
+            HotWaterWidgetProvider::class.java -> renderHotWater(context, snapshot)
+            CampusBarWidgetProvider::class.java -> renderCampusBar(context, snapshot)
+            ExamCountdownWidgetProvider::class.java -> renderExamCountdown(context, snapshot)
             else -> null
         }
 
-    private fun titleColorFor(item: WidgetCourseItem): Int = when {
-        item.isExam -> COLOR_EXAM_RED
-        item.isFinished -> COLOR_TEXT_MUTED
-        else -> COLOR_TEXT_PRIMARY
+    fun updateHotWaterBusy(context: Context) {
+        val appContext = context.applicationContext
+        val mgr = AppWidgetManager.getInstance(appContext)
+        val ids = runCatching {
+            mgr.getAppWidgetIds(ComponentName(appContext, HotWaterWidgetProvider::class.java))
+        }.getOrNull() ?: intArrayOf()
+        if (ids.isEmpty()) return
+        val snapshot = safeSnapshot(appContext)
+        val views = renderHotWater(appContext, snapshot, busy = true)
+        ids.forEach { id -> runCatching { mgr.updateAppWidget(id, views) } }
+    }
+
+    private fun titleColorFor(context: Context, item: WidgetCourseItem): Int = when {
+        item.isExam -> examRed(context)
+        item.isFinished -> textMuted(context)
+        else -> textPrimary(context)
     }
 
     private fun barColorFor(item: WidgetCourseItem): Int =
@@ -459,7 +555,7 @@ object WidgetUpdater {
 
     fun renderNextCourse(context: Context, s: WidgetSnapshot): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_next_course).apply {
-            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context))
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "timetable", 10))
             setTextViewText(R.id.widget_week, s.weekLabel)
             val next = s.nextCourse
             if (next != null) {
@@ -471,26 +567,26 @@ object WidgetUpdater {
                 setTextViewText(R.id.widget_status, tag)
                 setTextColor(
                     R.id.widget_status,
-                    if (next.isOngoing) COLOR_ONGOING_GREEN else COLOR_PRIMARY_BLUE,
+                    if (next.isOngoing) ongoingGreen(context) else primaryAccent(context),
                 )
                 setInt(R.id.widget_bar, "setColorFilter", next.accentColor)
                 setViewVisibility(R.id.widget_bar, View.VISIBLE)
                 setTextViewText(R.id.widget_title, next.name)
-                setTextColor(R.id.widget_title, if (next.isExam) COLOR_EXAM_RED else COLOR_TEXT_PRIMARY)
+                setTextColor(R.id.widget_title, if (next.isExam) examRed(context) else textPrimary(context))
                 setTextViewText(R.id.widget_subtitle, "${next.timeRange} · ${next.location}")
             } else {
                 setTextViewText(R.id.widget_status, s.weekPill)
-                setTextColor(R.id.widget_status, COLOR_PRIMARY_BLUE)
+                setTextColor(R.id.widget_status, primaryAccent(context))
                 setViewVisibility(R.id.widget_bar, View.GONE)
                 setTextViewText(R.id.widget_title, if (s.todayAll.isEmpty()) "今日无课" else "今日已结课")
-                setTextColor(R.id.widget_title, COLOR_TEXT_PRIMARY)
+                setTextColor(R.id.widget_title, textPrimary(context))
                 setTextViewText(R.id.widget_subtitle, s.dateHeader)
             }
         }
 
     fun renderCompactToday(context: Context, s: WidgetSnapshot): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_compact_today).apply {
-            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context))
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "timetable", 11))
             val showTomorrow = s.todayRemaining.isEmpty() && s.tomorrowAll.isNotEmpty()
             val list = when {
                 s.todayRemaining.isNotEmpty() -> s.todayRemaining
@@ -520,7 +616,7 @@ object WidgetUpdater {
                         setViewVisibility(rowIds[i], View.VISIBLE)
                         setInt(barIds[i], "setColorFilter", barColorFor(item))
                         setTextViewText(titleIds[i], item.name)
-                        setTextColor(titleIds[i], titleColorFor(item))
+                        setTextColor(titleIds[i], titleColorFor(context, item))
                         setTextViewText(subIds[i], "${item.timeRange} · ${item.location}")
                     }
                 }
@@ -529,11 +625,12 @@ object WidgetUpdater {
 
     fun renderTwoDay(context: Context, s: WidgetSnapshot): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_two_day).apply {
-            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context))
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "timetable", 12))
             val todayList = s.todayRemaining.ifEmpty { s.todayAll }
             setTextViewText(R.id.col_today_title, s.todayTitle)
             setTextViewText(R.id.col_today_count, if (s.todayAll.isEmpty()) "" else "${s.todayAll.size}节")
             bindTwoDayColumn(
+                context = context,
                 items = todayList,
                 emptyId = R.id.col_today_empty,
                 rowIds = listOf(R.id.td_row_1, R.id.td_row_2, R.id.td_row_3),
@@ -545,6 +642,7 @@ object WidgetUpdater {
             setTextViewText(R.id.col_tomorrow_title, s.tomorrowTitle)
             setTextViewText(R.id.col_tomorrow_count, if (s.tomorrowAll.isEmpty()) "" else "${s.tomorrowAll.size}节")
             bindTwoDayColumn(
+                context = context,
                 items = s.tomorrowAll,
                 emptyId = R.id.col_tomorrow_empty,
                 rowIds = listOf(R.id.tm_row_1, R.id.tm_row_2, R.id.tm_row_3),
@@ -555,6 +653,7 @@ object WidgetUpdater {
         }
 
     private fun RemoteViews.bindTwoDayColumn(
+        context: Context,
         items: List<WidgetCourseItem>,
         emptyId: Int,
         rowIds: List<Int>,
@@ -576,7 +675,7 @@ object WidgetUpdater {
                 setViewVisibility(rowIds[i], View.VISIBLE)
                 setInt(barIds[i], "setColorFilter", barColorFor(item))
                 setTextViewText(titleIds[i], item.name)
-                setTextColor(titleIds[i], titleColorFor(item))
+                setTextColor(titleIds[i], titleColorFor(context, item))
                 setTextViewText(subIds[i], "${item.startTime} · ${item.location}")
             }
         }
@@ -584,7 +683,7 @@ object WidgetUpdater {
 
     fun renderSplitDashboard(context: Context, s: WidgetSnapshot): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_split_dashboard).apply {
-            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context))
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "home", 13))
             setOnClickPendingIntent(R.id.btn_refresh, WidgetDataHelper.refreshBroadcastIntent(context))
             setTextViewText(R.id.left_header, s.weekLabel)
             val leftList = s.todayRemaining.ifEmpty { s.todayAll }
@@ -592,7 +691,7 @@ object WidgetUpdater {
             val sIds = listOf(R.id.left_s1, R.id.left_s2, R.id.left_s3)
             if (leftList.isEmpty()) {
                 setTextViewText(R.id.left_c1, "今日无课")
-                setTextColor(R.id.left_c1, COLOR_TEXT_PRIMARY)
+                setTextColor(R.id.left_c1, textPrimary(context))
                 setTextViewText(R.id.left_s1, if (s.tomorrowAll.isNotEmpty()) "明日 ${s.tomorrowAll.size} 节" else s.dateHeader)
                 setViewVisibility(R.id.left_c2, View.GONE)
                 setViewVisibility(R.id.left_s2, View.GONE)
@@ -608,7 +707,7 @@ object WidgetUpdater {
                         setViewVisibility(tIds[i], View.VISIBLE)
                         setViewVisibility(sIds[i], View.VISIBLE)
                         setTextViewText(tIds[i], item.name)
-                        setTextColor(tIds[i], titleColorFor(item))
+                        setTextColor(tIds[i], titleColorFor(context, item))
                         setTextViewText(sIds[i], "${item.timeRange} · ${item.location}")
                     }
                 }
@@ -625,7 +724,7 @@ object WidgetUpdater {
 
     fun renderDailyList(context: Context, s: WidgetSnapshot): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_daily_list).apply {
-            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context))
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "timetable", 14))
             setOnClickPendingIntent(R.id.daily_refresh, WidgetDataHelper.refreshBroadcastIntent(context))
             setTextViewText(R.id.daily_header, s.dateHeader)
             setTextViewText(R.id.daily_week_badge, s.weekPill)
@@ -649,10 +748,10 @@ object WidgetUpdater {
                         setViewVisibility(rows[i], View.VISIBLE)
                         setInt(bars[i], "setColorFilter", barColorFor(item))
                         setTextViewText(starts[i], item.startTime)
-                        setTextColor(starts[i], if (item.isFinished) COLOR_TEXT_MUTED else COLOR_TEXT_PRIMARY)
+                        setTextColor(starts[i], if (item.isFinished) textMuted(context) else textPrimary(context))
                         setTextViewText(ends[i], item.endTime)
                         setTextViewText(titles[i], item.name)
-                        setTextColor(titles[i], titleColorFor(item))
+                        setTextColor(titles[i], titleColorFor(context, item))
                         val meta = listOf(item.location, item.teacher)
                             .filter { it.isNotBlank() }
                             .joinToString(" · ")
@@ -666,9 +765,9 @@ object WidgetUpdater {
                         setTextColor(
                             tags[i],
                             when {
-                                item.isOngoing -> COLOR_ONGOING_GREEN
-                                item.isFinished -> COLOR_TEXT_MUTED
-                                else -> COLOR_PRIMARY_BLUE
+                                item.isOngoing -> ongoingGreen(context)
+                                item.isFinished -> textMuted(context)
+                                else -> primaryAccent(context)
                             },
                         )
                     }
@@ -678,7 +777,7 @@ object WidgetUpdater {
 
     fun renderFullDay4x2(context: Context, s: WidgetSnapshot): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_full_day_4x2).apply {
-            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context))
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "timetable", 15))
             setOnClickPendingIntent(R.id.full4x2_refresh, WidgetDataHelper.refreshBroadcastIntent(context))
             setTextViewText(R.id.full4x2_header, s.dateHeader)
             val list = s.todayAll
@@ -724,7 +823,7 @@ object WidgetUpdater {
                                 setViewVisibility(items[idx], View.VISIBLE)
                                 setInt(bars[idx], "setColorFilter", barColorFor(c))
                                 setTextViewText(titles[idx], c.name)
-                                setTextColor(titles[idx], titleColorFor(c))
+                                setTextColor(titles[idx], titleColorFor(context, c))
                                 setTextViewText(metas[idx], "${c.timeRange} · ${c.location}")
                             }
                         }
@@ -734,16 +833,15 @@ object WidgetUpdater {
         }
 
     /**
-     * 拾光课表风格 4×4 本周课表网格：
-     * 以高清原生 Canvas Bitmap 绘制完整一周的节次网格与彩色圆角课程块（含当日高亮与考试醒目红框）。
+     * 拾光课表风格 4×4 本周课表网格（支持深色/浅色自适应与同时间并排展示）：
      */
     fun renderWeeklyGrid(context: Context, s: WidgetSnapshot): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_weekly_grid).apply {
-            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context))
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "timetable", 16))
             setOnClickPendingIntent(R.id.weekly_refresh, WidgetDataHelper.refreshBroadcastIntent(context))
             setTextViewText(R.id.weekly_date, s.dateHeader)
             setTextViewText(R.id.weekly_week_badge, s.weekPill)
-            val bmp = drawWeeklyGridBitmap(s.timetable, s.currentWeek, s.today)
+            val bmp = drawWeeklyGridBitmap(s.timetable, s.currentWeek, s.today, isDarkMode(context))
             setImageViewBitmap(R.id.weekly_grid_image, bmp)
         }
 
@@ -751,6 +849,7 @@ object WidgetUpdater {
         timetable: Timetable,
         week: Int,
         today: LocalDate,
+        darkMode: Boolean,
     ): Bitmap {
         val width = 960
         val height = 960
@@ -772,15 +871,15 @@ object WidgetUpdater {
         val rowH = (height - headerH) / periodCount.toFloat()
 
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1A0F172A")
+            color = if (darkMode) Color.parseColor("#24FFFFFF") else Color.parseColor("#1A0F172A")
             strokeWidth = 1.5f
         }
         val todayColBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#121F5EFF")
+            color = if (darkMode) Color.parseColor("#1E60A5FA") else Color.parseColor("#121F5EFF")
             style = Paint.Style.FILL
         }
         val todayPillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_PRIMARY_BLUE
+            color = if (darkMode) Color.parseColor("#3B82F6") else COLOR_PRIMARY_BLUE
             style = Paint.Style.FILL
         }
         val dayTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -793,7 +892,7 @@ object WidgetUpdater {
             textAlign = Paint.Align.CENTER
         }
         val periodTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#64748B")
+            color = if (darkMode) Color.parseColor("#94A3B8") else Color.parseColor("#64748B")
             textSize = 20f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
@@ -811,8 +910,16 @@ object WidgetUpdater {
                 val pillRect = RectF(x0 + 8f, 6f, x0 + colW - 8f, headerH - 6f)
                 canvas.drawRoundRect(pillRect, 14f, 14f, todayPillPaint)
             }
-            dayTextPaint.color = if (isToday) Color.WHITE else Color.parseColor("#1E293B")
-            dateTextPaint.color = if (isToday) Color.parseColor("#DCE8FF") else Color.parseColor("#64748B")
+            dayTextPaint.color = when {
+                isToday -> Color.WHITE
+                darkMode -> Color.parseColor("#F1F5F9")
+                else -> Color.parseColor("#1E293B")
+            }
+            dateTextPaint.color = when {
+                isToday -> Color.parseColor("#DCE8FF")
+                darkMode -> Color.parseColor("#94A3B8")
+                else -> Color.parseColor("#64748B")
+            }
             canvas.drawText(WeekMath.dayLabel(isoDay).removePrefix("周"), cx, 32f, dayTextPaint)
             val date = semStart?.let { WeekMath.dateOfWeekDay(it, week, isoDay, 1) }
             if (date != null) {
@@ -869,9 +976,22 @@ object WidgetUpdater {
                 val (course, _) = placement.item
                 val isExam = course.name.startsWith("【考试】") || course.name.startsWith("[考试]")
                 val cIdx = normalizedColor(if (isExam) 13 else course.color)
-                val fillColor = if (isExam) 0xFFFFD6DC.toInt() else (course.customColor?.toInt() ?: WidgetDataHelper.COURSE_CARD_FILLS[cIdx])
-                val textColor = if (isExam) 0xFF881326.toInt() else WidgetDataHelper.COURSE_CARD_TEXTS[cIdx]
-                val barColor = if (isExam) COLOR_EXAM_RED else WidgetDataHelper.COURSE_ACCENT_BARS[cIdx]
+                val barColor = if (isExam) {
+                    if (darkMode) COLOR_EXAM_RED_DARK else COLOR_EXAM_RED
+                } else {
+                    WidgetDataHelper.COURSE_ACCENT_BARS[cIdx]
+                }
+                val fillColor = when {
+                    isExam -> if (darkMode) 0xFF5C1D28.toInt() else 0xFFFFD6DC.toInt()
+                    course.customColor != null -> course.customColor!!.toInt()
+                    darkMode -> (barColor and 0x00FFFFFF) or 0x42000000
+                    else -> WidgetDataHelper.COURSE_CARD_FILLS[cIdx]
+                }
+                val textColor = when {
+                    isExam -> if (darkMode) 0xFFFFE4E8.toInt() else 0xFF881326.toInt()
+                    darkMode -> 0xFFF1F5F9.toInt()
+                    else -> WidgetDataHelper.COURSE_CARD_TEXTS[cIdx]
+                }
 
                 val sP = placement.startPeriod
                 val eP = placement.endPeriod
@@ -953,7 +1073,7 @@ object WidgetUpdater {
 
     fun renderCampusLive(context: Context, s: WidgetSnapshot): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_campus_live).apply {
-            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context))
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "home", 17))
             setTextViewText(R.id.live_header, "校园实时 · ${s.dateLabel}")
             setTextViewText(R.id.c_power_label, s.campus.dormLabel)
             setTextViewText(R.id.c_power_val, s.campus.powerText)
@@ -963,6 +1083,136 @@ object WidgetUpdater {
             setTextViewText(R.id.c_charger_val, s.campus.chargerFreeText)
             setTextViewText(R.id.c_run_label, if (s.campus.nextExamText != "--") "待考" else "南湖跑")
             setTextViewText(R.id.c_run_val, if (s.campus.nextExamText != "--") s.campus.nextExamText else s.campus.runCountText)
+        }
+
+    fun renderHotWater(context: Context, s: WidgetSnapshot, busy: Boolean = false): RemoteViews =
+        RemoteViews(context.packageName, R.layout.widget_hotwater).apply {
+            val hw = s.campus.hotWater
+            val openHotWater = WidgetDataHelper.launchAppIntent(context, "hotwater", 20)
+            setOnClickPendingIntent(R.id.widget_root, openHotWater)
+            setOnClickPendingIntent(
+                R.id.hw_refresh,
+                WidgetDataHelper.hotWaterActionIntent(context, WidgetDataHelper.ACTION_HOTWATER_REFRESH, 121),
+            )
+
+            val badgeText = when {
+                busy -> "同步中"
+                !hw.signedIn -> "未登录"
+                hw.deviceId.isBlank() -> "未绑定"
+                hw.isRunning -> "运行中"
+                else -> "待机"
+            }
+            val statusText = when {
+                busy -> "正在处理..."
+                !hw.signedIn -> "热水未登录"
+                hw.deviceId.isBlank() -> "未绑定设备"
+                hw.isRunning -> "热水已开"
+                else -> "热水已关"
+            }
+            val deviceText = when {
+                !hw.signedIn -> "点击登录惠生活"
+                hw.deviceName.isNotBlank() -> hw.deviceName
+                hw.accountName.isNotBlank() -> hw.accountName
+                else -> "淋浴器"
+            }
+            setTextViewText(R.id.hw_badge, badgeText)
+            setTextColor(
+                R.id.hw_badge,
+                when {
+                    hw.isRunning -> examRed(context)
+                    hw.signedIn -> primaryAccent(context)
+                    else -> textMuted(context)
+                },
+            )
+            setTextViewText(R.id.hw_status, statusText)
+            setTextColor(
+                R.id.hw_status,
+                if (hw.isRunning) ongoingGreen(context) else textPrimary(context),
+            )
+            setTextViewText(R.id.hw_device, deviceText)
+
+            val canToggle = hw.signedIn && hw.deviceId.isNotBlank() && !busy
+            if (canToggle) {
+                setTextViewText(R.id.hw_action_btn, if (hw.isRunning) "关闭热水" else "一键开启")
+                setInt(
+                    R.id.hw_action_btn,
+                    "setBackgroundResource",
+                    if (hw.isRunning) R.drawable.widget_hotwater_btn_active else R.drawable.widget_hotwater_btn_idle,
+                )
+                setTextColor(R.id.hw_action_btn, Color.WHITE)
+                setOnClickPendingIntent(
+                    R.id.hw_action_btn,
+                    WidgetDataHelper.hotWaterActionIntent(context, WidgetDataHelper.ACTION_HOTWATER_TOGGLE, 120),
+                )
+            } else {
+                setTextViewText(
+                    R.id.hw_action_btn,
+                    when {
+                        busy -> "处理中..."
+                        !hw.signedIn -> "前往登录"
+                        else -> "绑定设备"
+                    },
+                )
+                setInt(R.id.hw_action_btn, "setBackgroundResource", R.drawable.widget_hotwater_btn_muted)
+                setTextColor(R.id.hw_action_btn, textPrimary(context))
+                setOnClickPendingIntent(R.id.hw_action_btn, openHotWater)
+            }
+        }
+
+    fun renderCampusBar(context: Context, s: WidgetSnapshot): RemoteViews =
+        RemoteViews(context.packageName, R.layout.widget_campus_bar).apply {
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "home", 21))
+            setOnClickPendingIntent(R.id.bar_tile_hotwater, WidgetDataHelper.launchAppIntent(context, "hotwater", 22))
+            setTextViewText(R.id.bar_power_label, s.campus.dormLabel.take(4))
+            setTextViewText(R.id.bar_power_val, s.campus.powerText)
+            setTextViewText(R.id.bar_net_label, "网费")
+            setTextViewText(R.id.bar_net_val, s.campus.netBalanceText)
+            setTextViewText(R.id.bar_charger_label, s.campus.chargerLabel.take(4))
+            setTextViewText(R.id.bar_charger_val, s.campus.chargerFreeText)
+            val hw = s.campus.hotWater
+            val hwText = when {
+                !hw.signedIn -> "未登录"
+                hw.isRunning -> "已开启"
+                hw.deviceId.isBlank() -> "未绑定"
+                else -> "待机"
+            }
+            setTextViewText(R.id.bar_hw_label, "热水")
+            setTextViewText(R.id.bar_hw_val, hwText)
+            setTextColor(
+                R.id.bar_hw_val,
+                when {
+                    hw.isRunning -> ongoingGreen(context)
+                    hw.signedIn -> primaryAccent(context)
+                    else -> textMuted(context)
+                },
+            )
+        }
+
+    fun renderExamCountdown(context: Context, s: WidgetSnapshot): RemoteViews =
+        RemoteViews(context.packageName, R.layout.widget_exam_countdown).apply {
+            setOnClickPendingIntent(R.id.widget_root, WidgetDataHelper.launchAppIntent(context, "home", 23))
+            val exam = s.campus.nextExam
+            if (exam != null) {
+                if (exam.daysUntil <= 0L) {
+                    setTextViewText(R.id.exam_days_num, "今")
+                    setTextViewText(R.id.exam_days_unit, "天开考")
+                } else {
+                    setTextViewText(R.id.exam_days_num, exam.daysUntil.toString())
+                    setTextViewText(R.id.exam_days_unit, "天后")
+                }
+                setTextViewText(R.id.exam_name, exam.name)
+                setTextColor(R.id.exam_name, textPrimary(context))
+                val meta = listOf(exam.timeText, exam.roomText)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+                setTextViewText(R.id.exam_meta, meta)
+            } else {
+                setTextViewText(R.id.exam_days_num, "✓")
+                setTextViewText(R.id.exam_days_unit, "待考")
+                setTextViewText(R.id.exam_name, "暂无待考")
+                setTextColor(R.id.exam_name, textPrimary(context))
+                setTextViewText(R.id.exam_meta, s.dateHeader)
+            }
         }
 }
 
@@ -996,3 +1246,42 @@ class SplitDashboardWidgetProvider : BaseScheduleWidgetProvider()
 class DailyListWidgetProvider : BaseScheduleWidgetProvider()
 class WeeklyGridWidgetProvider : BaseScheduleWidgetProvider()
 class CampusLiveWidgetProvider : BaseScheduleWidgetProvider()
+class CampusBarWidgetProvider : BaseScheduleWidgetProvider()
+class ExamCountdownWidgetProvider : BaseScheduleWidgetProvider()
+
+class HotWaterWidgetProvider : BaseScheduleWidgetProvider() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        val action = intent.action ?: return
+        if (action != WidgetDataHelper.ACTION_HOTWATER_TOGGLE &&
+            action != WidgetDataHelper.ACTION_HOTWATER_REFRESH
+        ) {
+            return
+        }
+        val appContext = context.applicationContext
+        val pending = goAsync()
+        WidgetUpdater.updateHotWaterBusy(appContext)
+        widgetScope.launch {
+            try {
+                val res = if (action == WidgetDataHelper.ACTION_HOTWATER_TOGGLE) {
+                    HotWaterWidgetBridge.toggleWater(appContext)
+                } else {
+                    HotWaterWidgetBridge.syncStatus(appContext)
+                }
+                WidgetUpdater.refreshAll(appContext)
+                if (res.message.isNotBlank()) {
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(appContext, res.message, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private companion object {
+        val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+}

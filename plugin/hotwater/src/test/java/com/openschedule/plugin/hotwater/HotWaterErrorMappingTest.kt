@@ -114,11 +114,27 @@ class HotWaterErrorMappingTest {
     }
 
     @Test
-    fun deviceStartCodeMinus2StillToleratesAlreadyOpen() {
+    fun deviceStartCodeMinus2ReportsSettleRefusalInsteadOfAlreadyOpen() {
         val resp = Response.success(
             Envelope<JsonElement>(
                 code = ApiConstants.CODE_SETTLE_ON_DEVICE,
                 msg = "未结算",
+                data = null,
+            ),
+        )
+        val outcome = mapStartAction(resp)
+        assertTrue(outcome is Outcome.Failure)
+        val error = (outcome as Outcome.Failure).error
+        assertTrue(error is AppError.Refused)
+        assertEquals(ApiConstants.CODE_SETTLE_ON_DEVICE, (error as AppError.Refused).code)
+    }
+
+    @Test
+    fun deviceStartAlreadyRunningMessageStillToleratesAlreadyOpen() {
+        val resp = Response.success(
+            Envelope<JsonElement>(
+                code = -1,
+                msg = "设备正在运行",
                 data = null,
             ),
         )

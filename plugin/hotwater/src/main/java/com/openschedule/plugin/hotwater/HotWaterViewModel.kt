@@ -32,6 +32,7 @@ internal data class HotWaterUiState(
     val selected: Device? = null,
     val isBusy: Boolean = false,
     val runningOverride: Boolean? = null,
+    val actionCooldownUntilMillis: Long = 0L,
     val startBlockedUntilMillis: Long = 0L,
     val settleRequired: Boolean = false,
     val errorMessage: String? = null,
@@ -41,6 +42,8 @@ internal data class HotWaterUiState(
     val bindFailed: Boolean = false,
 ) {
     val isRunning: Boolean get() = runningOverride ?: (selected?.isRunning == true)
+
+    fun isActionCoolingDown(now: Long): Boolean = now < actionCooldownUntilMillis
 
     fun isStartBlocked(now: Long): Boolean = now < startBlockedUntilMillis
 
@@ -98,6 +101,8 @@ internal class HotWaterViewModel(
     val state: StateFlow<HotWaterUiState> = _state.asStateFlow()
 
     private var countdownJob: Job? = null
+    private var reconcileJob: Job? = null
+    private val toggleGuard = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         if (_state.value.signedIn) refreshDevices() else refreshCaptcha()
@@ -258,6 +263,7 @@ internal class HotWaterViewModel(
     fun signOut() {
         countdownJob?.cancel()
         repository.logout()
+        session.notifyWidgets()
         _state.value = HotWaterUiState()
         refreshCaptcha()
     }
@@ -277,6 +283,10 @@ internal class HotWaterViewModel(
                         rememberedId = session.selectedDeviceId ?: state.selected?.deviceId,
                     )
                     session.selectedDeviceId = selected?.deviceId
+                    session.selectedDeviceName = selected?.displayName
+                    session.selectedDeviceRunning = selected?.isRunning == true
+                    session.deviceCount = result.value.size
+                    session.notifyWidgets()
                     state.copy(
                         isLoadingDevices = false,
                         devices = result.value,
@@ -306,6 +316,9 @@ internal class HotWaterViewModel(
     fun selectDevice(device: Device) {
         if (_state.value.isBusy) return
         session.selectedDeviceId = device.deviceId
+        session.selectedDeviceName = device.displayName
+        session.selectedDeviceRunning = device.isRunning
+        session.notifyWidgets()
         _state.update {
             val same = it.selected?.deviceId == device.deviceId
             it.copy(
@@ -320,49 +333,75 @@ internal class HotWaterViewModel(
     fun toggleWater() {
         val current = _state.value
         val device = current.selected ?: return
-        if (current.isBusy) return
+        val currentMs = now()
+        if (current.isBusy || current.isActionCoolingDown(currentMs)) return
+        if (!current.isRunning && current.isStartBlocked(currentMs)) return
+        if (!toggleGuard.compareAndSet(false, true)) return
+        reconcileJob?.cancel()
         if (current.isRunning) {
             closeWater(device)
-            return
+        } else {
+            openWater(device)
         }
-        if (current.isStartBlocked(now())) return
-        openWater(device)
     }
 
     private fun openWater(device: Device) {
         _state.update { it.copy(isBusy = true, errorMessage = null) }
         viewModelScope.launch {
-            when (val result = repository.openWater(device)) {
-                is Outcome.Success -> {
-                    _state.update {
-                        it.copy(
-                            isBusy = false,
-                            runningOverride = true,
-                            settleRequired = false,
-                            startBlockedUntilMillis = now() + ACTION_GAP_MILLIS,
-                        )
-                    }
-                }
-
-                is Outcome.Failure -> {
-                    // If the server says the valve is already running, never leave
-                    // the screen stuck on "start": that is exactly when the user
-                    // needs the stop action. This also covers an app restart,
-                    // where the in-memory running flag is gone but the water is not.
-                    if (result.error is AppError.Refused &&
-                        result.error.code == ApiConstants.CODE_DEVICE_IN_USE
-                    ) {
+            try {
+                when (val result = repository.openWater(device)) {
+                    is Outcome.Success -> {
+                        val doneAt = now()
+                        session.selectedDeviceRunning = true
+                        session.notifyWidgets()
                         _state.update {
                             it.copy(
                                 isBusy = false,
                                 runningOverride = true,
-                                errorMessage = "设备正在运行，可直接点下方按钮关闭。",
+                                settleRequired = false,
+                                actionCooldownUntilMillis = doneAt + TOGGLE_COOLDOWN_MILLIS,
+                                startBlockedUntilMillis = doneAt + ACTION_GAP_MILLIS,
                             )
                         }
-                    } else {
-                        finishWithFailure(result.error)
+                        scheduleReconcileStatus(device.deviceId)
+                    }
+
+                    is Outcome.Failure -> {
+                        val doneAt = now()
+                        if (result.error is AppError.Refused &&
+                            result.error.code == ApiConstants.CODE_DEVICE_IN_USE
+                        ) {
+                            session.selectedDeviceRunning = true
+                            session.notifyWidgets()
+                            _state.update {
+                                it.copy(
+                                    isBusy = false,
+                                    runningOverride = true,
+                                    actionCooldownUntilMillis = doneAt + TOGGLE_COOLDOWN_MILLIS,
+                                    errorMessage = "设备正在运行，可直接点下方按钮关闭。",
+                                )
+                            }
+                        } else if (result.error is AppError.Refused &&
+                            result.error.code == ApiConstants.CODE_SETTLE_ON_DEVICE
+                        ) {
+                            session.selectedDeviceRunning = false
+                            session.notifyWidgets()
+                            _state.update {
+                                it.copy(
+                                    isBusy = false,
+                                    runningOverride = false,
+                                    settleRequired = true,
+                                    actionCooldownUntilMillis = doneAt + TOGGLE_COOLDOWN_MILLIS,
+                                    errorMessage = result.error.toChinese(),
+                                )
+                            }
+                        } else {
+                            finishWithFailure(result.error)
+                        }
                     }
                 }
+            } finally {
+                toggleGuard.set(false)
             }
         }
     }
@@ -370,19 +409,56 @@ internal class HotWaterViewModel(
     private fun closeWater(device: Device) {
         _state.update { it.copy(isBusy = true, errorMessage = null) }
         viewModelScope.launch {
-            when (val result = repository.closeWater(device)) {
+            try {
+                when (val result = repository.closeWater(device)) {
+                    is Outcome.Success -> {
+                        val doneAt = now()
+                        session.selectedDeviceRunning = false
+                        session.notifyWidgets()
+                        _state.update {
+                            it.copy(
+                                isBusy = false,
+                                runningOverride = false,
+                                settleRequired = result.value.settleRequired,
+                                actionCooldownUntilMillis = doneAt + TOGGLE_COOLDOWN_MILLIS,
+                                startBlockedUntilMillis = doneAt + ACTION_GAP_MILLIS,
+                                selected = it.selected?.copy(status = Device.STATUS_IDLE),
+                            )
+                        }
+                        scheduleReconcileStatus(device.deviceId)
+                    }
+
+                    is Outcome.Failure -> finishWithFailure(result.error)
+                }
+            } finally {
+                toggleGuard.set(false)
+            }
+        }
+    }
+
+    /** 开关水后延迟向服务器静默校准一次真实设备状态，避免本地乐观状态与远程不一致。 */
+    private fun scheduleReconcileStatus(deviceId: String) {
+        reconcileJob?.cancel()
+        reconcileJob = viewModelScope.launch {
+            delay(RECONCILE_DELAY_MILLIS)
+            if (_state.value.isBusy || !_state.value.signedIn) return@launch
+            when (val res = repository.loadDevices()) {
                 is Outcome.Success -> {
-                    _state.update {
-                        it.copy(
-                            isBusy = false,
-                            runningOverride = false,
-                            settleRequired = result.value.settleRequired,
-                            selected = it.selected?.copy(status = Device.STATUS_IDLE),
-                        )
+                    val matched = res.value.firstOrNull { it.deviceId == deviceId }
+                    if (matched != null && matched.status != null && matched.status != Device.STATUS_UNREPORTED) {
+                        session.selectedDeviceRunning = matched.isRunning
+                        session.notifyWidgets()
+                        _state.update { state ->
+                            if (state.isBusy || state.selected?.deviceId != deviceId) state
+                            else state.copy(
+                                devices = res.value,
+                                selected = matched,
+                                runningOverride = null,
+                            )
+                        }
                     }
                 }
-
-                is Outcome.Failure -> finishWithFailure(result.error)
+                is Outcome.Failure -> Unit
             }
         }
     }
@@ -456,7 +532,9 @@ internal class HotWaterViewModel(
     }
 
     private companion object {
+        const val TOGGLE_COOLDOWN_MILLIS = 1_500L
         const val ACTION_GAP_MILLIS = 3_000L
+        const val RECONCILE_DELAY_MILLIS = 700L
 
         fun resolveSelection(devices: List<Device>, rememberedId: String?): Device? {
             if (devices.isEmpty()) return null

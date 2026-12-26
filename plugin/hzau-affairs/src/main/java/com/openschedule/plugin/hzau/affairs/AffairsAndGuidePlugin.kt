@@ -1,12 +1,16 @@
 package com.openschedule.plugin.hzau.affairs
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.Toast
 import com.openschedule.plugin.hzau.shared.HzauCasSession
 import com.openschedule.plugin.hzau.shared.HzauLionClient
+import com.openschedule.plugin.hzau.shared.HzauParsers
 import com.openschedule.plugin.hzau.shared.LiquidGlass
 import com.openschedule.plugin.sdk.HostPlugin
 import com.openschedule.plugin.sdk.NativeScreen
@@ -46,6 +50,7 @@ class AffairsAndGuidePlugin : HostPlugin {
 
     override fun screens(): List<NativeScreen> = listOf(
         NativeScreen("leave", "请假与后勤", "list") { ctx -> buildLeaveLogisticsScreen(ctx) },
+        NativeScreen("repair", "宿舍报修", "bolt") { ctx -> buildRepairScreen(ctx) },
         NativeScreen("guides", "生活指南", "book") { ctx -> buildGuidesScreen(ctx) },
         NativeScreen("clubs", "社团广场", "apps") { ctx -> buildClubsScreen(ctx) },
     )
@@ -64,6 +69,102 @@ class AffairsAndGuidePlugin : HostPlugin {
     private fun hasCasAuth(): Boolean {
         val (u, p) = credentials()
         return casTgc().isNotBlank() || (u.isNotBlank() && p.isNotBlank())
+    }
+
+    // ---------------------------------------------------------------- 页面：宿舍报修 (bx.hzau.edu.cn)
+
+    private fun buildRepairScreen(context: Context): View {
+        val root = LiquidGlass.pageRoot(context)
+        val resultBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val blueFg = LiquidGlass.readableAccent(context, accentBlue)
+
+        if (!hasCasAuth()) {
+            root.addView(LiquidGlass.accountMissingCard(context, accentBlue, host))
+        }
+
+        val hero = LiquidGlass.card(context, tintColor = accentBlue)
+        hero.addView(LiquidGlass.text(context, "宿舍报修与进度", 15.5f, blueFg, bold = true))
+        hero.addView(LiquidGlass.spacer(context, 8))
+        val status = LiquidGlass.text(context, "", 12.5f, LiquidGlass.textSecondary(context))
+
+        val btnRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        btnRow.addView(
+            LiquidGlass.pillButton(context, "我的报修", accentBlue) {
+                val (u, p) = credentials()
+                val tgc = casTgc()
+                if (tgc.isBlank() && (u.isBlank() || p.isBlank())) {
+                    LiquidGlass.openSettingsLogin(context, host)
+                    return@pillButton
+                }
+                status.text = "查询报修记录..."
+                LiquidGlass.runAsync(
+                    work = {
+                        val cas = HzauCasSession()
+                        cas.loginOrRestore(u, p, tgc)
+                        HzauParsers.parseRepairTickets(cas.fetchMyRepairs(u))
+                    },
+                    onSuccess = { tickets ->
+                        status.text = "共 ${tickets.size} 条报修单"
+                        resultBox.removeAllViews()
+                        if (tickets.isEmpty()) {
+                            val empty = LiquidGlass.card(context)
+                            empty.addView(LiquidGlass.text(context, "暂无宿舍报修记录", 13.5f, LiquidGlass.textSecondary(context)))
+                            resultBox.addView(empty)
+                            return@runAsync
+                        }
+                        tickets.forEach { t ->
+                            val card = LiquidGlass.card(context, padV = 12, bottomMarginDp = 8)
+                            val top = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+                            top.addView(
+                                LiquidGlass.text(context, t.content, 14.5f, bold = true),
+                                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                            )
+                            top.addView(
+                                LiquidGlass.badge(
+                                    context,
+                                    t.statusLabel,
+                                    if (t.statusLabel.contains("完成") || t.statusLabel.contains("结")) accentGreen else accentBlue,
+                                ),
+                            )
+                            card.addView(top)
+                            val meta = listOf(t.location, t.submitTime)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            if (meta.isNotBlank()) {
+                                card.addView(
+                                    LiquidGlass.text(context, meta, 12.5f, LiquidGlass.textSecondary(context))
+                                        .apply { setPadding(0, LiquidGlass.dp(context, 4), 0, 0) },
+                                )
+                            }
+                            resultBox.addView(card)
+                        }
+                    },
+                    onError = { err -> status.text = "查询失败：${err.message}" },
+                )
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        btnRow.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(LiquidGlass.dp(context, 8), 1) })
+        btnRow.addView(
+            LiquidGlass.pillButton(context, "发起报修", accentGreen, primary = false) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://bx.hzau.edu.cn/wxweb/")).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        },
+                    )
+                }.onFailure {
+                    Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        hero.addView(btnRow)
+        hero.addView(status.apply { setPadding(0, LiquidGlass.dp(context, 6), 0, 0) })
+
+        root.addView(hero)
+        root.addView(resultBox)
+        return root
     }
 
     // ---------------------------------------------------------------- 页面 1：学工请假 + 后勤入口

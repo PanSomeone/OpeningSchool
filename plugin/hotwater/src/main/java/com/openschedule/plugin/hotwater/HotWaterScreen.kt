@@ -1,6 +1,16 @@
 package com.openschedule.plugin.hotwater
 
 import android.graphics.BitmapFactory
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +40,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -47,8 +59,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -61,8 +81,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.openschedule.core.ui.LocalFloatingNavSpace
+import com.openschedule.core.ui.LocalIsDarkTheme
 import com.openschedule.core.ui.ScreenHeader
 import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.sin
 
 @Composable
 fun HotWaterScreen(modifier: Modifier = Modifier) {
@@ -70,6 +93,10 @@ fun HotWaterScreen(modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     Box(modifier = modifier.fillMaxSize()) {
+        HotWaterAtmosphereBackdrop(
+            running = state.signedIn && state.isRunning,
+            modifier = Modifier.fillMaxSize(),
+        )
         Column(modifier = Modifier.fillMaxSize()) {
             ScreenHeader(title = "热水") {
                 if (state.signedIn) {
@@ -292,7 +319,16 @@ private fun WaterPanel(state: HotWaterUiState, viewModel: HotWaterViewModel) {
             startBlocked = false
         }
     }
-    val gateShut = startBlocked && !state.isRunning
+    var actionCoolingDown by remember { mutableStateOf(false) }
+    LaunchedEffect(state.actionCooldownUntilMillis) {
+        val remaining = state.actionCooldownUntilMillis - System.currentTimeMillis()
+        actionCoolingDown = remaining > 0
+        if (remaining > 0) {
+            delay(remaining)
+            actionCoolingDown = false
+        }
+    }
+    val gateShut = actionCoolingDown || (startBlocked && !state.isRunning)
 
     LaunchedEffect(state.bindMessage, state.bindFailed) {
         if (!state.bindFailed && state.bindMessage != null) {
@@ -330,6 +366,8 @@ private fun WaterPanel(state: HotWaterUiState, viewModel: HotWaterViewModel) {
         if (state.isLoadingDevices && state.devices.isEmpty()) {
             CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
         } else {
+            HotWaterDropEmblem(running = state.isRunning)
+            Spacer(Modifier.height(14.dp))
             Text(
                 text = state.selected?.displayName.orEmpty(),
                 style = MaterialTheme.typography.headlineSmall,
@@ -337,18 +375,38 @@ private fun WaterPanel(state: HotWaterUiState, viewModel: HotWaterViewModel) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
+            val isDark = LocalIsDarkTheme.current
+            val statusColor by animateColorAsState(
+                targetValue = when {
+                    state.isRunning -> if (isDark) Color(0xFFFFB48A) else Color(0xFFEA580C)
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                animationSpec = tween(durationMillis = 450),
+                label = "hotwater_status_color",
+            )
             Text(
                 text = state.statusLine,
                 style = MaterialTheme.typography.bodyLarge,
-                color = when {
-                    state.isRunning -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                fontWeight = if (state.isRunning) FontWeight.Medium else FontWeight.Normal,
+                color = statusColor,
                 textAlign = TextAlign.Center,
             )
         }
 
         Spacer(Modifier.height(28.dp))
+
+        val isDark = LocalIsDarkTheme.current
+        val activeStopColor = if (isDark) Color(0xFFEF4444) else Color(0xFFDC2626)
+        val btnContainer by animateColorAsState(
+            targetValue = if (state.isRunning) activeStopColor else MaterialTheme.colorScheme.primary,
+            animationSpec = tween(durationMillis = 400),
+            label = "hotwater_btn_container",
+        )
+        val btnContent by animateColorAsState(
+            targetValue = if (state.isRunning) Color.White else MaterialTheme.colorScheme.onPrimary,
+            animationSpec = tween(durationMillis = 400),
+            label = "hotwater_btn_content",
+        )
 
         Button(
             onClick = {
@@ -360,6 +418,10 @@ private fun WaterPanel(state: HotWaterUiState, viewModel: HotWaterViewModel) {
             },
             enabled = !state.isBusy && !gateShut,
             shape = RoundedCornerShape(20.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = btnContainer,
+                contentColor = btnContent,
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(88.dp),
@@ -368,7 +430,7 @@ private fun WaterPanel(state: HotWaterUiState, viewModel: HotWaterViewModel) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(26.dp),
                     strokeWidth = 3.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    color = btnContent,
                 )
             } else {
                 Text(
@@ -485,6 +547,277 @@ private fun WaterPanel(state: HotWaterUiState, viewModel: HotWaterViewModel) {
                     enabled = !state.isBinding,
                 ) { Text("取消") }
             },
+        )
+    }
+}
+
+private data class SteamRibbonSpec(
+    val xFraction: Float,
+    val widthDp: Float,
+    val amplitudeDp: Float,
+    val speed: Float,
+    val phaseOffset: Float,
+    val alphaScale: Float,
+)
+
+private data class MistParticleSpec(
+    val xFraction: Float,
+    val radiusDp: Float,
+    val speed: Float,
+    val seed: Float,
+    val swayDp: Float,
+    val alphaScale: Float,
+)
+
+private val STEAM_RIBBONS = listOf(
+    SteamRibbonSpec(0.14f, 18f, 18f, 1.0f, 0.0f, 0.24f),
+    SteamRibbonSpec(0.30f, 24f, 22f, 1.2f, 1.1f, 0.20f),
+    SteamRibbonSpec(0.47f, 20f, 16f, 0.9f, 2.3f, 0.26f),
+    SteamRibbonSpec(0.63f, 26f, 20f, 1.15f, 3.6f, 0.22f),
+    SteamRibbonSpec(0.79f, 19f, 18f, 0.95f, 4.9f, 0.24f),
+    SteamRibbonSpec(0.91f, 15f, 14f, 1.3f, 5.7f, 0.18f),
+)
+
+private val MIST_PARTICLES = listOf(
+    MistParticleSpec(0.08f, 2.5f, 1.10f, 0.05f, 10f, 0.42f),
+    MistParticleSpec(0.16f, 4.0f, 0.85f, 0.22f, 14f, 0.30f),
+    MistParticleSpec(0.23f, 2.0f, 1.35f, 0.48f, 8f, 0.46f),
+    MistParticleSpec(0.31f, 5.0f, 0.72f, 0.71f, 16f, 0.26f),
+    MistParticleSpec(0.38f, 3.0f, 1.02f, 0.14f, 12f, 0.38f),
+    MistParticleSpec(0.45f, 2.2f, 1.42f, 0.86f, 9f, 0.44f),
+    MistParticleSpec(0.52f, 4.5f, 0.80f, 0.33f, 15f, 0.28f),
+    MistParticleSpec(0.59f, 2.8f, 1.18f, 0.59f, 11f, 0.40f),
+    MistParticleSpec(0.66f, 3.6f, 0.92f, 0.02f, 13f, 0.34f),
+    MistParticleSpec(0.73f, 2.0f, 1.28f, 0.41f, 10f, 0.45f),
+    MistParticleSpec(0.80f, 4.8f, 0.76f, 0.78f, 15f, 0.25f),
+    MistParticleSpec(0.86f, 2.6f, 1.08f, 0.27f, 11f, 0.38f),
+    MistParticleSpec(0.92f, 3.4f, 0.88f, 0.64f, 12f, 0.32f),
+    MistParticleSpec(0.42f, 3.2f, 1.22f, 0.93f, 14f, 0.35f),
+)
+
+@Composable
+private fun HotWaterAtmosphereBackdrop(
+    running: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalIsDarkTheme.current
+    val steamIntensity by animateFloatAsState(
+        targetValue = if (running) 1f else 0f,
+        animationSpec = tween(durationMillis = 850),
+        label = "hotwater_steam_intensity",
+    )
+    if (steamIntensity <= 0.01f) return
+
+    val infiniteTransition = rememberInfiniteTransition(label = "hotwater_steam")
+    val driftPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 7500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "hotwater_drift",
+    )
+    val swayPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI.toFloat()),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "hotwater_sway",
+    )
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "hotwater_pulse",
+    )
+
+    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur((20f * steamIntensity).dp)
+    } else {
+        Modifier
+    }
+
+    Box(modifier = modifier) {
+        // Layer 1: Blurred warm mist & condensation veil
+        Box(modifier = Modifier.fillMaxSize().then(blurModifier)) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+
+                // Frosted condensation scrim
+                drawRect(
+                    color = Color.White.copy(
+                        alpha = (if (isDark) 0.08f else 0.32f) * steamIntensity,
+                    ),
+                )
+
+                // Pulsing warm radial glow from the bottom
+                val glowRadius = maxOf(w, h) * 0.72f * pulse
+                val glowColor = if (isDark) Color(0xFFFB923C) else Color(0xFFFF7A45)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            glowColor.copy(alpha = (if (isDark) 0.28f else 0.24f) * steamIntensity),
+                            glowColor.copy(alpha = (if (isDark) 0.10f else 0.08f) * steamIntensity),
+                            Color.Transparent,
+                        ),
+                        center = Offset(w * 0.5f, h * 0.96f),
+                        radius = glowRadius,
+                    ),
+                    radius = glowRadius,
+                    center = Offset(w * 0.5f, h * 0.96f),
+                )
+
+                // 3 large slowly drifting cloud-like mist orbs
+                val orbColor = if (isDark) Color(0xFFE2E8F0) else Color.White
+                for (i in 0 until 3) {
+                    val orbProgress = (driftPhase + i * 0.33f) % 1f
+                    val orbY = h * (1.12f - orbProgress * 1.24f)
+                    val orbX = w * (0.25f + i * 0.26f) + sin(swayPhase + i * 2.1f) * (w * 0.08f)
+                    val orbR = w * (0.38f + (i % 2) * 0.08f)
+                    val orbFade = sin(orbProgress * PI.toFloat()).coerceIn(0f, 1f)
+                    val orbAlpha = (if (isDark) 0.12f else 0.38f) * orbFade * steamIntensity
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                orbColor.copy(alpha = orbAlpha),
+                                orbColor.copy(alpha = orbAlpha * 0.35f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(orbX, orbY),
+                            radius = orbR,
+                        ),
+                        radius = orbR,
+                        center = Offset(orbX, orbY),
+                    )
+                }
+            }
+        }
+
+        // Layer 2: Rising steam wisps & soft mist droplets
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val wispBaseColor = if (isDark) Color(0xFFF8FAFC) else Color.White
+
+            // 6 undulating vertical steam ribbons
+            STEAM_RIBBONS.forEach { spec ->
+                val baseX = w * spec.xFraction
+                val ampPx = spec.amplitudeDp.dp.toPx()
+                val strokePx = spec.widthDp.dp.toPx()
+                val scrollShift = (driftPhase * spec.speed) % 1f
+                val path = Path()
+                val segments = 18
+                for (s in 0..segments) {
+                    val t = s.toFloat() / segments
+                    val y = h * (1.02f - t * 0.96f)
+                    val wave = sin(
+                        (t * 2.6f - scrollShift * 2f) * PI.toFloat() + swayPhase + spec.phaseOffset,
+                    )
+                    val x = baseX + wave * ampPx * (0.45f + 0.55f * t)
+                    if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                val peakAlpha = spec.alphaScale * (if (isDark) 0.72f else 1.0f) * steamIntensity
+                drawPath(
+                    path = path,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            wispBaseColor.copy(alpha = peakAlpha * 0.6f),
+                            wispBaseColor.copy(alpha = peakAlpha),
+                            wispBaseColor.copy(alpha = peakAlpha * 0.45f),
+                            Color.Transparent,
+                        ),
+                        startY = h * 0.04f,
+                        endY = h,
+                    ),
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+            }
+
+            // 14 drifting mist/condensation droplets
+            MIST_PARTICLES.forEach { p ->
+                val progress = (driftPhase * p.speed + p.seed) % 1f
+                val fade = sin(progress * PI.toFloat()).coerceIn(0f, 1f)
+                val y = h * (1.04f - progress * 1.08f)
+                val x = w * p.xFraction + sin(swayPhase + p.seed * 6.28f) * p.swayDp.dp.toPx()
+                val r = p.radiusDp.dp.toPx()
+                val alpha = p.alphaScale * fade * (if (isDark) 0.75f else 1.0f) * steamIntensity
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            wispBaseColor.copy(alpha = alpha),
+                            Color.Transparent,
+                        ),
+                        center = Offset(x, y),
+                        radius = r * 1.8f,
+                    ),
+                    radius = r * 1.8f,
+                    center = Offset(x, y),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HotWaterDropEmblem(running: Boolean) {
+    val isDark = LocalIsDarkTheme.current
+    val breathingScale = if (running) {
+        val transition = rememberInfiniteTransition(label = "hotwater_emblem_pulse")
+        val scale by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.07f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1600),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "hotwater_emblem_scale",
+        )
+        scale
+    } else {
+        1f
+    }
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            running && isDark -> Color(0xFFFB923C).copy(alpha = 0.28f)
+            running -> Color(0xFFFF7A45).copy(alpha = 0.20f)
+            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        },
+        animationSpec = tween(durationMillis = 450),
+        label = "hotwater_emblem_bg",
+    )
+    val tintColor by animateColorAsState(
+        targetValue = when {
+            running && isDark -> Color(0xFFFFB48A)
+            running -> Color(0xFFEA580C)
+            else -> MaterialTheme.colorScheme.primary
+        },
+        animationSpec = tween(durationMillis = 450),
+        label = "hotwater_emblem_tint",
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(72.dp)
+            .graphicsLayer {
+                scaleX = breathingScale
+                scaleY = breathingScale
+            }
+            .background(containerColor, CircleShape),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.WaterDrop,
+            contentDescription = null,
+            tint = tintColor,
+            modifier = Modifier.size(36.dp),
         )
     }
 }

@@ -239,10 +239,7 @@ internal class HotWaterRepository(
     }
 
     private fun clearSession() {
-        session.token = null
-        session.uid = null
-        session.accountName = null
-        session.selectedDeviceId = null
+        session.clear()
     }
 
     private fun Account.displayName(): String =
@@ -355,7 +352,8 @@ internal fun envelopeError(
 }
 
 private fun isAlreadyOpen(error: AppError): Boolean {
-    if (error is AppError.Refused && error.code == ApiConstants.CODE_SETTLE_ON_DEVICE) return true
+    // code = -2 表示上一单未结算（远程阀门实际已关闭），绝不能误判为「热水已开」
+    if (error is AppError.Refused && error.code == ApiConstants.CODE_SETTLE_ON_DEVICE) return false
     val message = when (error) {
         is AppError.Server -> error.message
         is AppError.Refused -> error.message

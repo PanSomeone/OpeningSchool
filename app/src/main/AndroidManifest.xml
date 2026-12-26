@@ -153,6 +153,47 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_campus_live_info" />
         </receiver>
+
+        <receiver
+            android:name=".app.widget.HotWaterWidgetProvider"
+            android:exported="true"
+            android:label="一键热水 (2×2)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.openschedule.widget.ACTION_REFRESH_ALL" />
+                <action android:name="com.openschedule.widget.ACTION_HOTWATER_TOGGLE" />
+                <action android:name="com.openschedule.widget.ACTION_HOTWATER_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_hotwater_info" />
+        </receiver>
+
+        <receiver
+            android:name=".app.widget.CampusBarWidgetProvider"
+            android:exported="true"
+            android:label="校园速览条 (4×1)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.openschedule.widget.ACTION_REFRESH_ALL" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_campus_bar_info" />
+        </receiver>
+
+        <receiver
+            android:name=".app.widget.ExamCountdownWidgetProvider"
+            android:exported="true"
+            android:label="考试倒计时 (2×1)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.openschedule.widget.ACTION_REFRESH_ALL" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_exam_countdown_info" />
+        </receiver>
     </application>
 
 </manifest>

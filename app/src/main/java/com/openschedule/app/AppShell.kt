@@ -131,7 +131,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-fun AppShell(graph: AppGraph) {
+fun AppShell(
+    graph: AppGraph,
+    requestedDestination: String? = null,
+    onDestinationConsumed: () -> Unit = {},
+) {
     val settings by graph.settingsStore.settings.collectAsStateWithLifecycle()
     val announcements by graph.announcementStore.announcements.collectAsStateWithLifecycle()
     val announcementReadIds by graph.announcementStore.readIds.collectAsStateWithLifecycle()
@@ -214,6 +218,18 @@ fun AppShell(graph: AppGraph) {
     var wallpaperOpen by rememberSaveable { mutableStateOf(false) }
     var openModuleId by rememberSaveable { mutableStateOf<String?>(null) }
     var openNativeId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(requestedDestination) {
+        val target = requestedDestination?.trim().orEmpty()
+        if (target.isNotBlank()) {
+            selectedId = target
+            pluginSettingsId = null
+            wallpaperOpen = false
+            openModuleId = null
+            openNativeId = null
+            onDestinationConsumed()
+        }
+    }
 
     // Host event bridge: register cleanly per composition lifecycle so Activity recreation never duplicates handlers.
     DisposableEffect(graph.nativePlugins, context) {

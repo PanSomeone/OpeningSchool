@@ -24,8 +24,18 @@ import java.util.concurrent.TimeUnit
 
 internal class HotWaterSession(context: Context) {
 
-    private val prefs = context.applicationContext
+    private val appContext = context.applicationContext
+    private val prefs = appContext
         .getSharedPreferences("openschedule_hotwater", Context.MODE_PRIVATE)
+
+    fun notifyWidgets() {
+        runCatching {
+            val intent = android.content.Intent("com.openschedule.widget.ACTION_REFRESH_ALL").apply {
+                setPackage(appContext.packageName)
+            }
+            appContext.sendBroadcast(intent)
+        }
+    }
 
     var token: String?
         get() = prefs.getString(KEY_TOKEN, null)
@@ -44,6 +54,21 @@ internal class HotWaterSession(context: Context) {
         get() = prefs.getString(KEY_SELECTED_DEVICE, null)
         set(value) = prefs.edit().putString(KEY_SELECTED_DEVICE, value).apply()
 
+    /** Cached display name of the selected device for instant desktop widget rendering. */
+    var selectedDeviceName: String?
+        get() = prefs.getString(KEY_SELECTED_DEVICE_NAME, null)
+        set(value) = prefs.edit().putString(KEY_SELECTED_DEVICE_NAME, value).apply()
+
+    /** Cached running state of the selected device for desktop widgets. */
+    var selectedDeviceRunning: Boolean
+        get() = prefs.getBoolean(KEY_SELECTED_DEVICE_RUNNING, false)
+        set(value) = prefs.edit().putBoolean(KEY_SELECTED_DEVICE_RUNNING, value).apply()
+
+    /** Cached device count so widgets know whether a device has been bound. */
+    var deviceCount: Int
+        get() = prefs.getInt(KEY_DEVICE_COUNT, 0)
+        set(value) = prefs.edit().putInt(KEY_DEVICE_COUNT, value).apply()
+
     /**
      * Stable per install. Never the official app's compiled-in `cid`: the
      * meaning of that value is unconfirmed, so this client supplies its own.
@@ -60,6 +85,9 @@ internal class HotWaterSession(context: Context) {
             .remove(KEY_UID)
             .remove(KEY_ACCOUNT_NAME)
             .remove(KEY_SELECTED_DEVICE)
+            .remove(KEY_SELECTED_DEVICE_NAME)
+            .remove(KEY_SELECTED_DEVICE_RUNNING)
+            .remove(KEY_DEVICE_COUNT)
             .apply()
     }
 
@@ -68,6 +96,9 @@ internal class HotWaterSession(context: Context) {
         const val KEY_UID = "uid"
         const val KEY_ACCOUNT_NAME = "account_name"
         const val KEY_SELECTED_DEVICE = "selected_device"
+        const val KEY_SELECTED_DEVICE_NAME = "selected_device_name"
+        const val KEY_SELECTED_DEVICE_RUNNING = "selected_device_running"
+        const val KEY_DEVICE_COUNT = "device_count"
         const val KEY_CLIENT_ID = "client_id"
     }
 }
