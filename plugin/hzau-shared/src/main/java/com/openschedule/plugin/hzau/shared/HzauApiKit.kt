@@ -1189,9 +1189,9 @@ class HzauCasSession {
     // ---- 图书馆座位预约 (libseat.hzau.edu.cn) ----
 
     fun ensureLibSeatSso() {
-        val target = "https://libseat.hzau.edu.cn/login?targetUri=%2F"
+        val target = "http://libseat.hzau.edu.cn/cas"
         val (u, _) = request("GET", "https://cas-paas.hzau.edu.cn/cas/login?service=${HzauHttp.encode(target)}")
-        if (u.contains("cas-paas.hzau.edu.cn")) {
+        if (u.contains("cas-paas.hzau.edu.cn") || u.contains("/login")) {
             throw HzauApiException("图书馆座位预约 CAS 认证未通过，请重新登录")
         }
     }
@@ -1213,7 +1213,7 @@ class HzauCasSession {
         return request("GET", "http://libseat.hzau.edu.cn/user/violations").second
     }
 
-    // ---- 图书馆信息空间/研讨间预约 (libroom.hzau.edu.cn -> 218.199.76.10) ----
+    // ---- 图书馆信息空间/研讨间预约 (libroom.hzau.edu.cn) ----
 
     fun ensureLibRoomSso() {
         val service = "http://libroom.hzau.edu.cn/loginall.aspx?page=center"
@@ -1225,7 +1225,7 @@ class HzauCasSession {
 
     fun fetchLibRoomStatus(kindId: String, dateYmd: String): String {
         ensureLibRoomSso()
-        val url = "http://218.199.76.10/ClientWeb/pro/ajax/device.aspx" +
+        val url = "http://libroom.hzau.edu.cn/ClientWeb/pro/ajax/device.aspx" +
             "?dev_order=&kind_order=&classkind=1&display=cld&md=d&kind_id=${HzauHttp.encode(kindId)}" +
             "&purpose=&selectOpenAty=&cld_name=default&date=${HzauHttp.encode(dateYmd)}&act=get_rsv_sta"
         return request("GET", url).second
@@ -1235,7 +1235,7 @@ class HzauCasSession {
         ensureLibRoomSso()
         return request(
             "GET",
-            "http://218.199.76.10/ClientWeb/pro/ajax/center.aspx?act=get_History_resv&strat=90&StatFlag=New",
+            "http://libroom.hzau.edu.cn/ClientWeb/pro/ajax/center.aspx?act=get_History_resv&strat=90&StatFlag=New",
         ).second
     }
 
@@ -1980,19 +1980,35 @@ object HzauParsers {
 
     fun parseLibRoomHistory(rawJson: String): List<LibSeatRecord> {
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val arr = obj.optJSONArray("data") ?: return emptyList()
         val out = mutableListOf<LibSeatRecord>()
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            val title = item.optString("devName").ifBlank { item.optString("title") }.trim()
-            val time = listOf(item.optString("begin"), item.optString("end"))
-                .filter { it.isNotBlank() }
-                .joinToString(" - ")
-            val status = item.optString("states").ifBlank { item.optString("state") }
-                .replace(htmlTagRe, "")
-                .trim()
-            if (title.isNotBlank() || time.isNotBlank()) {
-                out += LibSeatRecord(title.ifBlank { "研讨间预约" }, time, status)
+        val arr = obj.optJSONArray("data")
+        if (arr != null && arr.length() > 0) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val title = item.optString("devName").ifBlank { item.optString("title") }.trim()
+                val time = listOf(item.optString("begin"), item.optString("end"))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" - ")
+                val status = item.optString("states").ifBlank { item.optString("state") }
+                    .replace(htmlTagRe, "")
+                    .trim()
+                if (title.isNotBlank() || time.isNotBlank()) {
+                    out += LibSeatRecord(title.ifBlank { "研讨间预约" }, time, status)
+                }
+            }
+            return out
+        }
+        val msgHtml = obj.optString("msg").trim()
+        if (msgHtml.contains("<tr", ignoreCase = true)) {
+            HtmlTables.parse("<table>$msgHtml</table>").forEach { rows ->
+                rows.forEach { cells ->
+                    val joined = cells.joinToString(" ").trim()
+                    if (joined.isBlank() || joined.contains("没有数据")) return@forEach
+                    val title = cells.getOrNull(0).orEmpty().ifBlank { "研讨间预约" }
+                    val time = cells.getOrNull(2).orEmpty().ifBlank { cells.getOrNull(1).orEmpty() }
+                    val status = if (cells.size >= 4) cells.getOrNull(3).orEmpty() else cells.lastOrNull().orEmpty()
+                    out += LibSeatRecord(title, time, if (status == title || status == time) "" else status)
+                }
             }
         }
         return out

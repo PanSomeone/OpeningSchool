@@ -42,7 +42,9 @@ class LibraryPlugin : HostPlugin {
         "小组研究室" to "100455313",
         "学术讨论间" to "100455315",
         "影音鉴赏间" to "100455317",
-        "求职面试专用" to "100455323",
+        "数字悦读研讨区" to "101391976",
+        "课程学习专用" to "103299473",
+        "求职面试专用" to "107874291",
     )
 
     override fun onCreate(host: PluginHost) {

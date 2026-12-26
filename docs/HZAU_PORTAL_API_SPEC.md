@@ -19,11 +19,11 @@
 
 ---
 
-## 二、图书馆预约系统（已接入 `hzau.library v2.3.0`）
+## 二、图书馆预约系统（已接入 `hzau.library v2.3.1`）
 
 ### 2.1 座位预约系统（`libseat.hzau.edu.cn`）
-- **CAS SSO 入口**：`https://cas-paas.hzau.edu.cn/cas/login?service=https%3A%2F%2Flibseat.hzau.edu.cn%2Flogin%3FtargetUri%3D%252F`
-- **认证方式**：CAS SSO 跳转建立 Session Cookie。
+- **CAS SSO 入口**：`https://cas-paas.hzau.edu.cn/cas/login?service=http%3A%2F%2Flibseat.hzau.edu.cn%2Fcas`
+- **认证方式**：CAS SSO 跳转至 `/cas?ticket=...` 后写入 `JSESSIONID` Cookie（随后的 `/;jsessionid=...` 跳转可能返回 400，但 Cookie 已生效，可直接携带 Cookie 访问业务接口）。
 - **实测路由与只读接口**：
   - 查询实时空座：`GET http://libseat.hzau.edu.cn/freeBook/ajaxSearch?onDate=YYYY-MM-DD&building=null&room=null&hour=null&startMin=null&endMin=null&power=null&window=null`（返回 JSON，`seatStr` 字段包含 `<li id="seat_<id>">` 空座列表）
   - 自选座位页：`GET http://libseat.hzau.edu.cn/self`
@@ -33,18 +33,20 @@
   - 违约记录（近 60 天）：`GET http://libseat.hzau.edu.cn/user/violations`
 - **预约规则摘要**：当日 06:00–23:00 可约，次日 22:00–23:00 开放；单日最多 3 次，单次 0.5–15 小时；开场前 ≥15 分钟可取消，开场 30 分钟内需刷卡/扫码签到；暂离保留 30 分钟（11:00–13:00 与 17:00–19:00 保留 90 分钟）。
 
-### 2.2 图书馆信息空间 / 研讨间预约（`libroom.hzau.edu.cn` / `218.199.76.10`）
+### 2.2 图书馆信息空间 / 研讨间预约（`libroom.hzau.edu.cn`）
 - **CAS SSO 入口**：`https://cas-paas.hzau.edu.cn/cas/login?service=http%3A%2F%2Flibroom.hzau.edu.cn%2Floginall.aspx%3Fpage%3Dcenter`
-- **认证方式**：CAS SSO 跳转建立 ASP.NET Session Cookie。
-- **空间分类（共 9 类）**：
+- **认证方式**：CAS SSO 跳转建立 ASP.NET Session Cookie（Cookie 绑定在 `libroom.hzau.edu.cn` 域名，后续 AJAX 请求必须同域访问，不可改用 IP `218.199.76.10`）。
+- **空间分类（共 9 类，已实测 `kind_id`）**：
   - 小组研究室（`kind_id=100455313`，如立春 A611、雨水 A612 等）
   - 学术讨论间（`kind_id=100455315`）
   - 影音鉴赏间（`kind_id=100455317`）
-  - 数字悦读空间-研讨区 / 数字阅览区 / 音乐鉴赏区 / 新技术体验区
-  - 课程学习专用、求职面试专用（`kind_id=100455323`）
+  - 数字悦读空间-研讨区（`kind_id=101391976`）
+  - 课程学习专用（`kind_id=103299473`）
+  - 求职面试专用（`kind_id=107874291`）
+  - 数字阅览区（`101383878`）、音乐鉴赏区（`101391972`）、新技术体验区（`101391974`）
 - **实测只读接口**：
-  - 指定日期各房间预约占用状态：`GET http://218.199.76.10/ClientWeb/pro/ajax/device.aspx?dev_order=&kind_order=&classkind=1&display=cld&md=d&kind_id=<kindId>&purpose=&selectOpenAty=&cld_name=default&date=YYYYMMDD&act=get_rsv_sta`
-  - 个人空间预约记录：`GET http://218.199.76.10/ClientWeb/pro/ajax/center.aspx?act=get_History_resv&strat=90&StatFlag=New`
+  - 指定日期各房间预约占用状态：`GET http://libroom.hzau.edu.cn/ClientWeb/pro/ajax/device.aspx?dev_order=&kind_order=&classkind=1&display=cld&md=d&kind_id=<kindId>&purpose=&selectOpenAty=&cld_name=default&date=YYYYMMDD&act=get_rsv_sta`
+  - 个人空间预约记录：`GET http://libroom.hzau.edu.cn/ClientWeb/pro/ajax/center.aspx?act=get_History_resv&strat=90&StatFlag=New`（JSON `msg` 字段返回 HTML `<tbody><tr>...</tr></tbody>`）
 
 ### 2.3 图书借阅系统（OPAC）
 - **入口**：`http://218.199.76.7:8991/F`（Ex Libris Aleph，经 CAS `pds_handle` 登录，含我的借阅、电子书架、读者荐购）。

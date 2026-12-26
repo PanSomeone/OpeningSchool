@@ -2,7 +2,7 @@
   "id": "hzau.library",
   "name": "图书馆与预约",
   "description": "免登录检索华农图书馆 OPAC 馆藏与在馆状态，并支持统一认证直连座位预约（libseat）与研讨间信息空间（libroom）查询。",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "apiVersion": 2,
   "type": "native",
   "entry": "classes.dex",
